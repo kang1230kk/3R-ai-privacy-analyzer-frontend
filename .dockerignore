@@ -1,0 +1,9 @@
+.git/
+.venv/
+venv/
+.env
+tests/
+pytest.ini
+README.md
+__pycache__/
+*.pyc
