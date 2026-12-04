@@ -25,7 +25,11 @@ STUDIO_CSS = """
 <style>
 div[data-testid="stStatusWidget"],
 [data-testid="stStatusWidget"],
-.stStatusWidget {
+.stStatusWidget,
+div[data-testid="stAppDeployButton"],
+.stAppDeployButton,
+#MainMenu,
+[data-testid="stMainMenu"] {
     display: none !important;
     visibility: hidden !important;
     opacity: 0 !important;

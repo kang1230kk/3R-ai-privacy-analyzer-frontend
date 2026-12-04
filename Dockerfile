@@ -10,8 +10,9 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY app.py client.py planner.py transform.py ./
+COPY .streamlit/ ./.streamlit/
 COPY views/ ./views/
 
 EXPOSE 8501
 
-CMD ["python", "-m", "streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]
+CMD ["python", "-m", "streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true", "--client.toolbarMode", "minimal"]
