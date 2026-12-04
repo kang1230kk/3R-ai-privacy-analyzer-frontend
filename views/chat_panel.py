@@ -542,7 +542,7 @@ function escapeHtml(text) {
 function formatMessageHtml(text, colSet) {
   let html = escapeHtml(text);
   html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
   html = html.replace(/@([a-zA-Z0-9_\\u4e00-\\u9fff-]+)/g, (full, name) => {
     if (colSet.size === 0 || colSet.has(name.toLowerCase())) {
       return '<span class="mention-chip">@' + name + '</span>';
