@@ -142,4 +142,6 @@ def test_build_flowchart_svg_renders_and_escapes():
     assert "1. Raw Input" in svg
     assert "Removed: -2" in svg
     assert "&lt;tag&gt;" in svg
+    empty_svg = build_flowchart_svg([SAMPLE_PAYLOAD["flowchart_steps"][0]])
+    assert "Empty Pipeline" in empty_svg
     assert build_flowchart_svg([]) == "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='60'></svg>"

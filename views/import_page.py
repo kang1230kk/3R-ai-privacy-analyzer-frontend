@@ -1,50 +1,44 @@
-"""Import page: fetch parameter schema, upload CSV, and run blind data cleaning."""
+"""Import page: upload CSV into the empty-start Blind Cleaning Flowchart Studio."""
 
 import streamlit as st
 
 from client import ENDPOINT, backend_url, fetch_schema, send
-from transform import DEFAULT_PARAMETER_SCHEMA, default_params_from_schema
-from views.controls import render_dynamic_controls
+from planner import DEFAULT_STEP_CATALOG
 
 st.title("Blind Data Cleaning Studio")
 st.write(
     "Upload any tabular CSV file (at least 2 columns, 5 rows, and 1 numeric column). "
-    "Raw data stays isolated inside the backend container so external AI never sees your CSV "
-    "or cleaning outputs—only you inspect step results and tune pipeline parameters."
+    "You will start with an empty cleaning flowchart—use the Blind AI in the sidebar "
+    "(which sees ONLY column names, never raw rows or outputs) to build and refine steps."
 )
 
 base_url = backend_url()
 st.caption(f"Backend endpoint: {base_url}{ENDPOINT}")
 
 ok_schema, schema_or_msg = fetch_schema(base_url)
-if ok_schema and isinstance(schema_or_msg, list):
-    schema = schema_or_msg
+if ok_schema and isinstance(schema_or_msg, dict):
+    step_catalog = schema_or_msg.get("step_catalog") or DEFAULT_STEP_CATALOG
 else:
-    schema = DEFAULT_PARAMETER_SCHEMA
+    step_catalog = DEFAULT_STEP_CATALOG
     st.caption(f"Note: {schema_or_msg}")
 
 upload = st.file_uploader("CSV file", type=["csv"])
 
-st.subheader("Pipeline Parameters (driven by Backend /schema)")
-defaults = default_params_from_schema(schema)
-valid_params, params = render_dynamic_controls(
-    schema, defaults, container=st, key_prefix="import"
-)
-
 if (
-    st.button("Run Blind Cleaning Pipeline", type="primary", disabled=upload is None)
+    st.button("Open Empty Flowchart Studio", type="primary", disabled=upload is None)
     and upload is not None
-    and valid_params
 ):
     csv_bytes = upload.getvalue()
-    with st.spinner("Running deterministic cleaning pipeline in backend..."):
-        ok, result = send(base_url, upload.name, csv_bytes, params=params)
+    with st.spinner("Isolating CSV inside backend container (empty pipeline)..."):
+        ok, result = send(base_url, upload.name, csv_bytes, pipeline=[])
     if ok:
         st.session_state["result"] = result
         st.session_state["file_name"] = upload.name
         st.session_state["csv_bytes"] = csv_bytes
-        st.session_state["schema"] = schema
-        st.session_state["params"] = params
+        st.session_state["step_catalog"] = step_catalog
+        st.session_state["pipeline"] = []
+        st.session_state["chat_history"] = []
+        st.session_state["last_ai_context"] = None
         st.switch_page("views/results.py")
     else:
         st.error(result)

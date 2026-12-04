@@ -9,7 +9,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py client.py transform.py ./
+COPY app.py client.py planner.py transform.py ./
 COPY views/ ./views/
 
 EXPOSE 8501

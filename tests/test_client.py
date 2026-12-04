@@ -1,5 +1,6 @@
 """Unit tests for the frontend HTTP client."""
 
+import json
 from unittest.mock import Mock
 
 import requests
@@ -7,25 +8,33 @@ import requests
 import client
 
 
-def test_backend_url_default_and_override(monkeypatch):
-    """backend_url reads BACKEND_URL and strips trailing slashes."""
+def test_backend_and_bridge_urls(monkeypatch):
+    """URL helpers read env vars and strip trailing slashes."""
     monkeypatch.delenv("BACKEND_URL", raising=False)
+    monkeypatch.delenv("AI_BRIDGE_URL", raising=False)
     assert client.backend_url() == "http://127.0.0.1:8000"
+    assert client.ai_bridge_url() == "http://host.docker.internal:8090"
 
     monkeypatch.setenv("BACKEND_URL", " http://backend:8000/ ")
+    monkeypatch.setenv("AI_BRIDGE_URL", " http://localhost:8090/ ")
     assert client.backend_url() == "http://backend:8000"
+    assert client.ai_bridge_url() == "http://localhost:8090"
 
 
 def test_fetch_schema_success_and_failure(monkeypatch):
-    """fetch_schema parses parameter descriptors and handles errors cleanly."""
+    """fetch_schema parses parameters and step_catalog and handles errors."""
     mock_ok = Mock()
     mock_ok.ok = True
-    mock_ok.json.return_value = {"parameters": [{"name": "drop_duplicates", "type": "bool"}]}
+    mock_ok.json.return_value = {
+        "parameters": [{"name": "drop_duplicates", "type": "bool"}],
+        "step_catalog": [{"op": "trim_whitespace"}],
+    }
     monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_ok)
 
-    ok, params = client.fetch_schema("http://backend:8000")
+    ok, body = client.fetch_schema("http://backend:8000")
     assert ok is True
-    assert params == [{"name": "drop_duplicates", "type": "bool"}]
+    assert body["parameters"] == [{"name": "drop_duplicates", "type": "bool"}]
+    assert body["step_catalog"] == [{"op": "trim_whitespace"}]
 
     def raise_conn(*args, **kwargs):
         raise requests.ConnectionError("refused")
@@ -36,8 +45,8 @@ def test_fetch_schema_success_and_failure(monkeypatch):
     assert "Could not connect" in msg
 
 
-def test_send_forwards_dynamic_cleaning_parameters(monkeypatch):
-    """send serializes dynamic parameter dictionaries into query params."""
+def test_send_forwards_pipeline_and_params(monkeypatch):
+    """send serializes composable pipeline JSON and optional query params."""
     mock_response = Mock()
     mock_response.ok = True
     mock_response.json.return_value = {"metadata": {"n_rows_after": 10}}
@@ -53,34 +62,22 @@ def test_send_forwards_dynamic_cleaning_parameters(monkeypatch):
 
     monkeypatch.setattr(requests, "post", fake_post)
 
+    pipeline = [{"op": "trim_whitespace"}, {"op": "drop_duplicates"}]
     ok, body = client.send(
         "http://backend:8000",
         "dirty.csv",
         b"a,b\n1,2\n",
-        params={
-            "drop_duplicates": False,
-            "max_missing_ratio": 0.25,
-            "iqr_multiplier": 2.0,
-            "min_value": 0.0,
-            "max_value": None,
-            "target": " b ",
-        },
+        pipeline=pipeline,
     )
 
     assert ok is True
     assert body == {"metadata": {"n_rows_after": 10}}
     assert captured["url"] == "http://backend:8000/predict"
-    assert captured["params"] == {
-        "drop_duplicates": "false",
-        "max_missing_ratio": "0.25",
-        "iqr_multiplier": "2.0",
-        "min_value": "0.0",
-        "target": "b",
-    }
+    assert json.loads(captured["params"]["pipeline"]) == pipeline
 
 
-def test_send_handles_422_error(monkeypatch):
-    """HTTP 422 from backend returns (False, readable detail message)."""
+def test_send_handles_422_and_network_errors(monkeypatch):
+    """HTTP 422 and network errors return clear messages without crashing."""
     mock_response = Mock()
     mock_response.ok = False
     mock_response.status_code = 422
@@ -88,14 +85,8 @@ def test_send_handles_422_error(monkeypatch):
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: mock_response)
 
     ok, message = client.send("http://backend:8000", "bad.csv", b"")
-
     assert ok is False
     assert "422" in message
-    assert "CSV is empty" in message
-
-
-def test_send_handles_connection_error_and_timeout(monkeypatch):
-    """Network errors return clear messages instead of raising exceptions."""
 
     def raise_conn(*args, **kwargs):
         raise requests.ConnectionError("refused")

@@ -127,13 +127,16 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
     if not steps:
         return "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='60'></svg>"
 
-    box_w = 560
+    show_empty_placeholder = len(steps) == 1
+    node_count = 2 if show_empty_placeholder else len(steps)
+
+    box_w = 580
     box_h = 74
     gap = 34
     pad_x = 30
     pad_y = 20
     width = box_w + pad_x * 2
-    height = pad_y * 2 + len(steps) * box_h + (len(steps) - 1) * gap
+    height = pad_y * 2 + node_count * box_h + (node_count - 1) * gap
 
     elements: list[str] = [
         (
@@ -187,7 +190,7 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
             f'font-weight="600" text-anchor="end" fill="#0f172a">{badge_escaped}</text>'
         )
 
-        if idx < total - 1:
+        if idx < total - 1 or show_empty_placeholder:
             x_mid = pad_x + box_w // 2
             y_start = y + box_h
             y_end = y + box_h + gap - 4
@@ -195,6 +198,21 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
                 f'<line x1="{x_mid}" y1="{y_start}" x2="{x_mid}" y2="{y_end}" '
                 f'stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />'
             )
+
+    if show_empty_placeholder:
+        y2 = pad_y + (box_h + gap)
+        elements.append(
+            f'<rect x="{pad_x}" y="{y2}" width="{box_w}" height="{box_h}" '
+            'rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 4" />'
+        )
+        elements.append(
+            f'<text x="{pad_x + box_w // 2}" y="{y2 + 33}" font-size="15" font-weight="700" '
+            'text-anchor="middle" fill="#475569">Empty Pipeline (0 cleaning steps yet)</text>'
+        )
+        elements.append(
+            f'<text x="{pad_x + box_w // 2}" y="{y2 + 54}" font-size="12" '
+            'text-anchor="middle" fill="#64748b">Use the Blind AI in the left sidebar to add steps one by one</text>'
+        )
 
     elements.append("</svg>")
     return "\n".join(elements)

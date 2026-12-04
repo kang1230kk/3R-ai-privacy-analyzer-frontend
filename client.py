@@ -1,8 +1,10 @@
-"""HTTP client for talking to the blind data cleaning backend."""
+"""HTTP client for talking to the blind data cleaning backend and AI CLI bridge."""
 
 from __future__ import annotations
 
+import json
 import os
+from typing import Any
 
 import requests
 
@@ -16,20 +18,29 @@ def backend_url() -> str:
     return os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").strip().rstrip("/")
 
 
-def fetch_schema(base_url: str) -> tuple[bool, list[dict] | str]:
-    """GET parameter descriptors from backend /schema."""
+def ai_bridge_url() -> str:
+    """Return the configured host AI CLI bridge address without a trailing slash."""
+    return (
+        os.environ.get("AI_BRIDGE_URL", "http://host.docker.internal:8090")
+        .strip()
+        .rstrip("/")
+    )
+
+
+def fetch_schema(base_url: str) -> tuple[bool, dict[str, Any] | str]:
+    """GET parameter and step_catalog descriptors from backend /schema."""
     address = f"{base_url}{SCHEMA_ENDPOINT}"
     try:
         response = requests.get(address, timeout=TIMEOUT_SECONDS)
     except requests.ConnectionError:
         return (
             False,
-            f"Could not connect to {address}. Using default parameter controls.",
+            f"Could not connect to {address}. Using default cleaning catalog.",
         )
     except requests.Timeout:
         return (
             False,
-            f"Timed out reading {address}. Using default parameter controls.",
+            f"Timed out reading {address}. Using default cleaning catalog.",
         )
 
     try:
@@ -39,25 +50,32 @@ def fetch_schema(base_url: str) -> tuple[bool, list[dict] | str]:
 
     if not response.ok or not isinstance(body, dict) or "parameters" not in body:
         return False, f"Invalid schema response from {address} (HTTP {response.status_code})."
-    return True, list(body["parameters"])
+    return True, {
+        "parameters": list(body.get("parameters") or []),
+        "step_catalog": list(body.get("step_catalog") or []),
+    }
 
 
-def _serialize_params(params: dict[str, object] | None) -> dict[str, str] | None:
-    """Serialize non-empty parameter values into HTTP query strings."""
-    if not params:
-        return None
+def _serialize_params(
+    params: dict[str, object] | None,
+    pipeline: list[dict[str, Any]] | None,
+) -> dict[str, str] | None:
+    """Serialize non-empty parameter values and optional pipeline JSON."""
     query: dict[str, str] = {}
-    for key, value in params.items():
-        if value is None:
-            continue
-        if isinstance(value, bool):
-            query[key] = "true" if value else "false"
-        elif isinstance(value, str):
-            stripped = value.strip()
-            if stripped:
-                query[key] = stripped
-        else:
-            query[key] = str(value)
+    if params:
+        for key, value in params.items():
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                query[key] = "true" if value else "false"
+            elif isinstance(value, str):
+                stripped = value.strip()
+                if stripped:
+                    query[key] = stripped
+            else:
+                query[key] = str(value)
+    if pipeline is not None:
+        query["pipeline"] = json.dumps(pipeline)
     return query or None
 
 
@@ -66,10 +84,11 @@ def send(
     name: str,
     content: bytes,
     params: dict[str, object] | None = None,
+    pipeline: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, object]:
-    """POST one CSV and dynamic cleaning parameters to the backend."""
+    """POST one CSV and dynamic cleaning parameters/pipeline to the backend."""
     address = f"{base_url}{ENDPOINT}"
-    query = _serialize_params(params)
+    query = _serialize_params(params, pipeline)
 
     try:
         response = requests.post(
