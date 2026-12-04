@@ -152,6 +152,14 @@ def test_plan_offline_custom_code_na_column_prepend_and_script():
     assert "df.isna().mean() <= 0.80" in script
     assert "return df" in script
 
+    ctx_plot = build_blind_ai_context(
+        SAMPLE_META, pipe, DEFAULT_STEP_CATALOG, "畫一下 pair plot"
+    )
+    _, pipe_same, cmd_plot = plan_offline(ctx_plot)
+    assert pipe_same == pipe
+    assert cmd_plot is not None
+    assert "sns.pairplot" in cmd_plot["code"]
+
 
 def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
     """Bridge client forwards selected model, validates ops/commands, and handles errors."""

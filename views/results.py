@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+
 import streamlit as st
 
 from client import ai_bridge_url, fetch_github_repos, push_to_github
@@ -183,6 +185,12 @@ def _render_output_window(has_data: bool) -> None:
             if not ex.get("ok"):
                 st.error(ex.get("error") or "指令執行失敗")
             else:
+                images = ex.get("images") or []
+                for img_b64 in images:
+                    try:
+                        st.image(base64.b64decode(img_b64), use_container_width=True)
+                    except Exception:  # noqa: BLE001
+                        st.warning("圖片解碼失敗")
                 if ex.get("stdout"):
                     st.code(ex["stdout"], language="text")
                 result_type = ex.get("result_type")
@@ -194,7 +202,7 @@ def _render_output_window(has_data: bool) -> None:
                     st.dataframe(rows, hide_index=True, use_container_width=True, height=300)
                 elif result_type == "text":
                     st.code(ex.get("text", ""), language="text")
-                elif not ex.get("stdout"):
+                elif result_type != "image" and not images and not ex.get("stdout"):
                     st.caption("指令已完成（無回傳內容）")
             if ex.get("code"):
                 with st.expander("執行程式碼", expanded=False):

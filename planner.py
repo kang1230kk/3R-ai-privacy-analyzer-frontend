@@ -474,8 +474,94 @@ def _plan_data_command(
         if snippet:
             return "已在隔離容器執行指定資料指令。", {"label": "自訂資料指令", "code": snippet}
 
-    if lower.startswith(("df.", "df[", "result =", "result=")):
+    if lower.startswith(("df.", "df[", "result =", "result=", "plt.", "sns.")):
         return "已在隔離容器執行指定資料指令。", {"label": "自訂資料指令", "code": message}
+
+    if any(k in lower for k in ["pair plot", "pairplot", "散佈圖矩陣", "散點圖矩陣", "scatter_matrix"]):
+        code = (
+            "num_df = df.select_dtypes(include='number').dropna()\n"
+            "g = sns.pairplot(num_df, diag_kind='hist', plot_kws={'alpha': 0.65, 's': 24})\n"
+            "g.fig.suptitle('Numeric Columns Pair Plot', y=1.02)"
+        )
+        return (
+            "已於隔離容器繪製數值欄位 Pair Plot（圖片顯示於左側 Output 視窗）。",
+            {"label": "數值欄位 Pair Plot", "code": code},
+        )
+
+    if any(k in lower for k in ["熱力圖", "熱圖", "heatmap"]) or (
+        any(k in lower for k in ["相關", "corr"]) and any(k in lower for k in ["圖", "畫", "plot", "chart"])
+    ):
+        code = (
+            "corr = df.select_dtypes(include='number').corr()\n"
+            "fig, ax = plt.subplots(figsize=(6.5, 5))\n"
+            "sns.heatmap(corr, annot=True, fmt='.2f', cmap='coolwarm', center=0, ax=ax)\n"
+            "ax.set_title('Correlation Heatmap')\n"
+            "plt.tight_layout()"
+        )
+        return (
+            "已於隔離容器繪製數值欄位相關係數熱力圖（圖片顯示於左側 Output 視窗）。",
+            {"label": "相關係數熱力圖", "code": code},
+        )
+
+    if any(k in lower for k in ["箱型圖", "盒鬚圖", "boxplot", "box plot"]):
+        col = target_col or _first_numeric_column(schema)
+        if col:
+            code = (
+                "fig, ax = plt.subplots(figsize=(6.5, 4))\n"
+                f"sns.boxplot(x=df[{col!r}].dropna(), ax=ax)\n"
+                f"ax.set_title('Boxplot of {col}')\n"
+                "plt.tight_layout()"
+            )
+            return (
+                f"已於隔離容器繪製 `{col}` 箱型圖（圖片顯示於左側 Output 視窗）。",
+                {"label": f"{col} 箱型圖", "code": code},
+            )
+
+    if any(k in lower for k in ["直方圖", "hist", "histogram", "分布圖", "分佈圖"]):
+        col = target_col or _first_numeric_column(schema)
+        if col:
+            code = (
+                "fig, ax = plt.subplots(figsize=(6.5, 4))\n"
+                f"sns.histplot(df[{col!r}].dropna(), kde=True, ax=ax)\n"
+                f"ax.set_title('Distribution of {col}')\n"
+                "plt.tight_layout()"
+            )
+            return (
+                f"已於隔離容器繪製 `{col}` 分布直方圖（圖片顯示於左側 Output 視窗）。",
+                {"label": f"{col} 分布直方圖", "code": code},
+            )
+
+    if any(k in lower for k in ["長條圖", "條狀圖", "bar plot", "barplot", "barchart", "畫", "繪圖", "plot", "chart"]):
+        any_col = _find_any_column(message, schema)
+        if any_col:
+            col_role = next(
+                (
+                    str(c.get("role", "categorical"))
+                    for c in (schema.get("columns") or [])
+                    if str(c.get("name")) == any_col
+                ),
+                "categorical",
+            )
+            if col_role == "numeric":
+                code = (
+                    "fig, ax = plt.subplots(figsize=(6.5, 4))\n"
+                    f"sns.histplot(df[{any_col!r}].dropna(), kde=True, ax=ax)\n"
+                    f"ax.set_title('Distribution of {any_col}')\n"
+                    "plt.tight_layout()"
+                )
+            else:
+                code = (
+                    "fig, ax = plt.subplots(figsize=(6.5, 4))\n"
+                    f"vc = df[{any_col!r}].fillna('(NA)').value_counts().head(15)\n"
+                    "sns.barplot(x=vc.values, y=vc.index.astype(str), ax=ax)\n"
+                    f"ax.set_title('Counts of {any_col}')\n"
+                    "ax.set_xlabel('count')\n"
+                    "plt.tight_layout()"
+                )
+            return (
+                f"已於隔離容器繪製 `{any_col}` 圖表（圖片顯示於左側 Output 視窗）。",
+                {"label": f"{any_col} 圖表", "code": code},
+            )
 
     is_inspect = any(
         k in lower
@@ -788,7 +874,7 @@ def plan_offline(
         )
 
     cmd_pair = _plan_data_command(message, lower, schema, target_col)
-    if lower.startswith(("df.", "df[", "result =", "result=")) or "```" in message:
+    if lower.startswith(("df.", "df[", "result =", "result=", "plt.", "sns.")) or "```" in message:
         assert cmd_pair is not None
         return cmd_pair[0], pipeline, cmd_pair[1]
 
