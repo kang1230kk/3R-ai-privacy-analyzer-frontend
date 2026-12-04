@@ -33,7 +33,7 @@ def _render_flowchart_window(has_data: bool) -> None:
 
 
 def _render_output_window(has_data: bool) -> None:
-    """Render the single clean Output window for data commands and cleaned outputs."""
+    """Render the single clean Output window for AI-executed command results."""
     with st.container(border=True):
         st.markdown("**Output**")
         if not has_data:
@@ -41,38 +41,42 @@ def _render_output_window(has_data: bool) -> None:
             return
 
         last_output = st.session_state.get("last_output")
-        if last_output and last_output.get("kind") == "command":
-            ex = last_output.get("execution") or {}
-            st.caption(last_output.get("label", "資料指令輸出"))
-            if ex.get("code"):
-                st.code(ex["code"], language="python")
-            if ex.get("stdout"):
-                st.code(ex["stdout"], language="text")
-            if not ex.get("ok"):
-                st.error(ex.get("error") or "指令執行失敗")
-                return
-            result_type = ex.get("result_type")
-            if result_type == "table":
-                rows = ex.get("rows") or []
-                shape = ex.get("shape")
-                if shape:
-                    st.caption(f"{shape[0]} 列 × {shape[1]} 欄")
-                st.dataframe(rows, hide_index=True, use_container_width=True, height=320)
-            elif result_type == "text":
-                st.code(ex.get("text", ""), language="text")
-            elif not ex.get("stdout"):
-                st.caption("指令已完成（無回傳內容）")
+        if not last_output:
+            st.caption("尚無輸出")
             return
 
-        preview = st.session_state.get("cleaned_preview") or {}
-        rows = preview.get("rows") or []
-        cols = preview.get("columns") or []
-        total = preview.get("total_rows", len(rows))
-        st.caption(f"目前資料：{total} 列 × {len(cols)} 欄")
-        if rows:
-            st.dataframe(rows, hide_index=True, use_container_width=True, height=320)
-        else:
-            st.caption("無符合資料列")
+        if last_output.get("kind") == "command":
+            ex = last_output.get("execution") or {}
+            st.caption(last_output.get("label", "資料指令輸出"))
+            if not ex.get("ok"):
+                st.error(ex.get("error") or "指令執行失敗")
+            else:
+                if ex.get("stdout"):
+                    st.code(ex["stdout"], language="text")
+                result_type = ex.get("result_type")
+                if result_type == "table":
+                    rows = ex.get("rows") or []
+                    shape = ex.get("shape")
+                    if shape:
+                        st.caption(f"{shape[0]} 列 × {shape[1]} 欄")
+                    st.dataframe(rows, hide_index=True, use_container_width=True, height=300)
+                elif result_type == "text":
+                    st.code(ex.get("text", ""), language="text")
+                elif not ex.get("stdout"):
+                    st.caption("指令已完成（無回傳內容）")
+            if ex.get("code"):
+                with st.expander("執行程式碼", expanded=False):
+                    st.code(ex["code"], language="python")
+            return
+
+        meta = (st.session_state.get("result") or {}).get("metadata") or {}
+        n_before = meta.get("n_rows_before", 0)
+        n_after = meta.get("n_rows_after", 0)
+        steps_count = len(st.session_state.get("pipeline") or [])
+        st.code(
+            f"流程已更新：共 {steps_count} 個步驟｜資料筆數 {n_before} → {n_after} 列",
+            language="text",
+        )
 
 
 main_col, chat_col = studio_columns()

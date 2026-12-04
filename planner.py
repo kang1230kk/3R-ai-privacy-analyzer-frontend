@@ -374,7 +374,81 @@ def _plan_data_command(
             },
         )
 
-    if any(k in lower for k in ["統計", "摘要", "describe", "平均", "中位數", "標準差", "summary"]):
+    cat_col = _find_categorical_column(message, schema) or _first_categorical_column(schema)
+    num_col = target_col or _first_numeric_column(schema)
+    if cat_col and num_col and (
+        any(k in lower for k in ["分組", "依各", "各個", "各部門", "groupby"])
+        or ("各" in message and any(k in lower for k in ["計算", "加總", "平均", "統計", "看", "sum", "mean", "avg", "median"]))
+    ):
+        return (
+            f"已依 `{cat_col}` 分組計算 `{num_col}` 統計量（結果顯示於左側 Output 視窗）。",
+            {
+                "label": f"依 {cat_col} 分組統計 {num_col}",
+                "code": (
+                    f"result = df.groupby({cat_col!r}, dropna=False)[{num_col!r}]"
+                    ".agg(['count', 'mean', 'median', 'min', 'max']).reset_index()"
+                ),
+            },
+        )
+
+    is_range_filter = any(
+        k in lower for k in ["範圍", "區間", "上下界", "介於", "range", "bound", "過濾", "篩選", "保留", "限制"]
+    )
+    stat_defs: list[tuple[str, list[str]]] = [
+        ("mean", ["mean", "平均", "平均值", "avg", "average"]),
+        ("median", ["median", "中位數"]),
+        ("std", ["std", "標準差"]),
+        ("sum", ["sum", "總和", "加總"]),
+        ("var", ["var", "變異數"]),
+    ]
+    if not is_range_filter:
+        stat_defs.extend(
+            [
+                ("min", ["min", "最小值", "最小"]),
+                ("max", ["max", "最大值", "最大"]),
+            ]
+        )
+
+    matched_stats = [
+        stat_name
+        for stat_name, kws in stat_defs
+        if any(
+            (re.search(rf"\b{re.escape(kw)}\b", lower) if kw.isascii() else kw in lower)
+            for kw in kws
+        )
+    ]
+    if matched_stats:
+        if target_col:
+            if len(matched_stats) == 1:
+                st_name = matched_stats[0]
+                code = (
+                    f"val = df[{target_col!r}].{st_name}()\n"
+                    f"result = 'NaN (無有效數值)' if pd.isna(val) else f'{target_col} {st_name} = {{float(val):.4f}}'"
+                )
+                return (
+                    f"已於隔離容器計算 `{target_col}` 的 `{st_name}`（結果顯示於左側 Output 視窗）。",
+                    {"label": f"{target_col} 的 {st_name}", "code": code},
+                )
+            entries = ", ".join(
+                f"{st_name!r}: (None if pd.isna(df[{target_col!r}].{st_name}()) else round(float(df[{target_col!r}].{st_name}()), 4))"
+                for st_name in matched_stats
+            )
+            code = f"result = pd.DataFrame([{{'column': {target_col!r}, {entries}}}])"
+            return (
+                f"已於隔離容器計算 `{target_col}` 的 {', '.join(matched_stats)}（結果顯示於左側 Output 視窗）。",
+                {"label": f"{target_col} 統計 ({', '.join(matched_stats)})", "code": code},
+            )
+        agg_list = ", ".join(repr(s) for s in matched_stats)
+        code = (
+            f"result = df.select_dtypes(include='number').agg([{agg_list}]).T.round(4)"
+            ".reset_index().rename(columns={'index': 'column'})"
+        )
+        return (
+            f"已於隔離容器計算所有數值欄位的 {', '.join(matched_stats)}（結果顯示於左側 Output 視窗）。",
+            {"label": f"數值欄位 {', '.join(matched_stats)}", "code": code},
+        )
+
+    if any(k in lower for k in ["統計", "摘要", "describe", "summary"]):
         return (
             "已於隔離容器執行資料摘要統計（結果僅呈現於左側 Output 視窗）。",
             {
@@ -399,23 +473,6 @@ def _plan_data_command(
         return (
             "已於隔離容器檢查重複資料列。",
             {"label": "檢查重複資料列", "code": "df[df.duplicated(keep=False)]"},
-        )
-
-    cat_col = _find_categorical_column(message, schema) or _first_categorical_column(schema)
-    num_col = target_col or _first_numeric_column(schema)
-    if cat_col and num_col and (
-        any(k in lower for k in ["分組", "依各", "各個", "各部門", "groupby"])
-        or ("各" in message and any(k in lower for k in ["計算", "加總", "平均", "統計", "看", "sum", "mean", "avg"]))
-    ):
-        return (
-            f"已依 `{cat_col}` 分組計算 `{num_col}` 統計量。",
-            {
-                "label": f"依 {cat_col} 分組統計 {num_col}",
-                "code": (
-                    f"result = df.groupby({cat_col!r}, dropna=False)[{num_col!r}]"
-                    ".agg(['count', 'mean', 'median', 'min', 'max']).reset_index()"
-                ),
-            },
         )
 
     if any(k in lower for k in ["分佈", "分布", "唯一", "類別", "計數", "value_counts", "distinct", "unique"]):

@@ -80,6 +80,14 @@ def test_plan_offline_incremental_chinese_and_english():
     assert cmd_missing is not None
     assert "isna()" in cmd_missing["code"]
 
+    ctx_mean = build_blind_ai_context(
+        SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "跑 billing_amount 的 mean"
+    )
+    _, pipe_same2, cmd_mean = plan_offline(ctx_mean)
+    assert pipe_same2 == pipe3
+    assert cmd_mean is not None
+    assert "billing_amount" in cmd_mean["code"] and ".mean()" in cmd_mean["code"]
+
     ctx4 = build_blind_ai_context(SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "清空")
     _, pipe4, cmd4 = plan_offline(ctx4)
     assert pipe4 == []
