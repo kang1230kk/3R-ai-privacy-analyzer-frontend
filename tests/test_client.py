@@ -103,3 +103,36 @@ def test_send_handles_422_and_network_errors(monkeypatch):
     ok, message = client.send("http://backend:8000", "a.csv", b"a,b\n1,2\n")
     assert ok is False
     assert "did not respond" in message
+
+
+def test_execute_forwards_pipeline_and_code(monkeypatch):
+    """execute posts multipart file plus pipeline JSON and optional code to /execute."""
+    mock_response = Mock()
+    mock_response.ok = True
+    mock_response.json.return_value = {
+        "analysis": {"metadata": {"raw_rows_exposed": 0}},
+        "cleaned_preview": {"columns": ["a"], "rows": [], "total_rows": 0, "truncated": False},
+        "execution": {"ok": True, "result_type": "table", "columns": ["a"], "rows": []},
+    }
+    captured = {}
+
+    def fake_post(url, files, data, timeout):
+        captured["url"] = url
+        captured["files"] = files
+        captured["data"] = data
+        captured["timeout"] = timeout
+        return mock_response
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ok, body = client.execute(
+        "http://backend:8000",
+        "dirty.csv",
+        b"a,b\n1,2\n",
+        pipeline=[{"op": "trim_whitespace"}],
+        code="df.head(5)",
+    )
+    assert ok is True
+    assert body["execution"]["ok"] is True
+    assert captured["url"] == "http://backend:8000/execute"
+    assert json.loads(captured["data"]["pipeline"]) == [{"op": "trim_whitespace"}]
+    assert captured["data"]["code"] == "df.head(5)"

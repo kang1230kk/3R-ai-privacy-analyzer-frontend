@@ -46,36 +46,48 @@ def test_build_blind_ai_context_strips_counts_and_outputs():
 
 
 def test_plan_offline_incremental_chinese_and_english():
-    """Offline planner builds, updates, removes, and resets steps incrementally."""
+    """Offline planner builds, updates, removes, resets, and emits data commands."""
     ctx1 = build_blind_ai_context(
         SAMPLE_META, [], DEFAULT_STEP_CATALOG, "先加上去除前後空白與重複列"
     )
-    _, pipe1 = plan_offline(ctx1)
+    _, pipe1, cmd1 = plan_offline(ctx1)
     assert [s["op"] for s in pipe1] == ["trim_whitespace", "drop_duplicates"]
+    assert cmd1 is None
 
     ctx2 = build_blind_ai_context(
         SAMPLE_META, pipe1, DEFAULT_STEP_CATALOG, "移除 billing_amount 的負數"
     )
-    _, pipe2 = plan_offline(ctx2)
+    _, pipe2, cmd2 = plan_offline(ctx2)
     assert pipe2[-1] == {"op": "drop_negative", "target": "billing_amount"}
+    assert cmd2 is None
 
     ctx3 = build_blind_ai_context(
         SAMPLE_META, pipe2, DEFAULT_STEP_CATALOG, "加上 billing_amount IQR 2.0 異常值過濾"
     )
-    _, pipe3 = plan_offline(ctx3)
+    _, pipe3, cmd3 = plan_offline(ctx3)
     assert pipe3[-1] == {
         "op": "filter_outliers_iqr",
         "iqr_multiplier": 2.0,
         "target": "billing_amount",
     }
+    assert cmd3 is None
+
+    ctx_exec = build_blind_ai_context(
+        SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "檢查各欄位缺失值"
+    )
+    _, pipe_same, cmd_missing = plan_offline(ctx_exec)
+    assert pipe_same == pipe3
+    assert cmd_missing is not None
+    assert "isna()" in cmd_missing["code"]
 
     ctx4 = build_blind_ai_context(SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "清空")
-    _, pipe4 = plan_offline(ctx4)
+    _, pipe4, cmd4 = plan_offline(ctx4)
     assert pipe4 == []
+    assert cmd4 is None
 
 
 def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
-    """Bridge client validates allowlisted ops and handles offline bridge cleanly."""
+    """Bridge client forwards selected model, validates ops/commands, and handles errors."""
     ctx = build_blind_ai_context(
         SAMPLE_META, [], DEFAULT_STEP_CATALOG, "add trim whitespace"
     )
@@ -85,11 +97,23 @@ def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
     mock_ok.json.return_value = {
         "reply": "Added trim_whitespace.",
         "pipeline": [{"op": "trim_whitespace"}],
+        "command": {"label": "查看前5筆", "code": "df.head(5)"},
     }
-    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: mock_ok)
-    ok, reply, pipe = plan_with_bridge("http://host.docker.internal:8090", ctx)
+    captured = {}
+
+    def fake_post(url, json, timeout):
+        captured["url"] = url
+        captured["json"] = json
+        return mock_ok
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ok, reply, pipe, cmd = plan_with_bridge(
+        "http://host.docker.internal:8090", ctx, model="opus"
+    )
     assert ok is True
     assert pipe == [{"op": "trim_whitespace"}]
+    assert cmd == {"label": "查看前5筆", "code": "df.head(5)"}
+    assert captured["json"]["model"] == "opus"
     assert "trim_whitespace" in reply
 
     mock_bad_op = Mock()
@@ -99,7 +123,8 @@ def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
         "pipeline": [{"op": "exec_python"}],
     }
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: mock_bad_op)
-    ok2, msg2, pipe2 = plan_with_bridge("http://host.docker.internal:8090", ctx)
+    ok2, msg2, pipe2, cmd2 = plan_with_bridge("http://host.docker.internal:8090", ctx)
     assert ok2 is False
     assert pipe2 is None
+    assert cmd2 is None
     assert "Disallowed" in msg2

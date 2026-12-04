@@ -1,4 +1,4 @@
-"""Entry point: register the pages and run the selected view."""
+"""Entry point: register the minimalist Data Cleaning Studio and Data View pages."""
 
 import streamlit as st
 
@@ -10,17 +10,17 @@ st.set_page_config(
 st.navigation(
     [
         st.Page(
-            "views/import_page.py",
-            title="匯入資料",
-            icon=":material/upload_file:",
-            url_path="import",
-            default=True,
-        ),
-        st.Page(
             "views/results.py",
             title="清理流程圖",
             icon=":material/account_tree:",
-            url_path="results",
+            url_path="studio",
+            default=True,
+        ),
+        st.Page(
+            "views/data_view.py",
+            title="資料檢視",
+            icon=":material/table_view:",
+            url_path="data",
         ),
     ],
     position="top",

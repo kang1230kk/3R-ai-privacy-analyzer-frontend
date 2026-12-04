@@ -7,6 +7,14 @@ from typing import Any
 
 import requests
 
+MODEL_OPTIONS: list[dict[str, str]] = [
+    {"label": "內建盲測引擎（離線）", "provider": "builtin", "model": "builtin"},
+    {"label": "Claude Opus 4.6 (opus)", "provider": "claude", "model": "opus"},
+    {"label": "Claude Sonnet 4.6 (sonnet)", "provider": "claude", "model": "sonnet"},
+    {"label": "Claude Haiku 4.5 (haiku)", "provider": "claude", "model": "haiku"},
+    {"label": "Claude Fable 5 (fable)", "provider": "claude", "model": "fable"},
+]
+
 DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
     {
         "op": "trim_whitespace",
@@ -145,37 +153,64 @@ def validate_planned_pipeline(
 
 
 def plan_with_bridge(
-    bridge_url: str, blind_context: dict[str, Any]
-) -> tuple[bool, str, list[dict[str, Any]] | None]:
-    """Send blind context to the host AI CLI bridge and validate the returned pipeline."""
+    bridge_url: str,
+    blind_context: dict[str, Any],
+    model: str = "sonnet",
+) -> tuple[bool, str, list[dict[str, Any]] | None, dict[str, str] | None]:
+    """Send blind context + model to host AI CLI bridge and validate pipeline/command."""
     address = f"{bridge_url.rstrip('/')}/plan"
+    payload = {**blind_context, "model": model}
     try:
-        response = requests.post(address, json=blind_context, timeout=60)
+        response = requests.post(address, json=payload, timeout=60)
     except requests.ConnectionError:
         return (
             False,
             f"無法連線至本機 AI Bridge（{address}）。"
-            "請在本機執行 `python ai_bridge.py`，或切換為「內建盲測規劃器」。",
+            "請在本機執行 `python ai_bridge.py`，或切換回「內建盲測引擎（離線）」。",
+            None,
             None,
         )
     except requests.Timeout:
-        return False, f"連線至本機 AI Bridge（{address}）逾時。", None
+        return False, f"連線至本機 AI Bridge（{address}）逾時。", None, None
 
     try:
         body = response.json()
     except requests.exceptions.JSONDecodeError:
-        return False, f"本機 AI Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。", None
+        return (
+            False,
+            f"本機 AI Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。",
+            None,
+            None,
+        )
 
     if not response.ok:
         detail = body.get("detail", body) if isinstance(body, dict) else body
-        return False, f"本機 AI Bridge 發生錯誤（HTTP {response.status_code}）：{detail}", None
+        return (
+            False,
+            f"本機 AI Bridge 發生錯誤（HTTP {response.status_code}）：{detail}",
+            None,
+            None,
+        )
 
     allowed_ops = {item["op"] for item in blind_context.get("allowed_steps", [])}
     try:
         pipeline = validate_planned_pipeline(body.get("pipeline", []), allowed_ops)
     except ValueError as error:
-        return False, str(error), None
-    return True, str(body.get("reply", "已更新資料清理流程。")), pipeline
+        return False, str(error), None, None
+
+    raw_cmd = body.get("command")
+    command: dict[str, str] | None = None
+    if raw_cmd is not None:
+        if not isinstance(raw_cmd, dict) or not isinstance(raw_cmd.get("code"), str):
+            return False, "AI 回傳的資料指令格式無效。", None, None
+        code_text = raw_cmd["code"].strip()
+        if code_text:
+            command = {
+                "label": str(raw_cmd.get("label") or "資料指令"),
+                "code": code_text,
+            }
+
+    return True, str(body.get("reply", "已更新流程或資料指令。")), pipeline, command
 
 
 def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
@@ -186,6 +221,46 @@ def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
             name = str(col.get("name", ""))
             if name and name.lower() in lowered:
                 return name
+    return None
+
+
+def _find_any_column(text: str, schema: dict[str, Any]) -> str | None:
+    """Detect any column name mentioned in the user message."""
+    lowered = text.lower()
+    for col in schema.get("columns") or []:
+        name = str(col.get("name", ""))
+        if name and name.lower() in lowered:
+            return name
+    return None
+
+
+def _find_categorical_column(text: str, schema: dict[str, Any]) -> str | None:
+    """Detect a categorical column name mentioned in the user message."""
+    lowered = text.lower()
+    for col in schema.get("columns") or []:
+        if col.get("role") != "numeric":
+            name = str(col.get("name", ""))
+            if name and name.lower() in lowered:
+                return name
+    return None
+
+
+def _first_column(schema: dict[str, Any]) -> str | None:
+    cols = schema.get("columns") or []
+    return str(cols[0].get("name")) if cols else None
+
+
+def _first_numeric_column(schema: dict[str, Any]) -> str | None:
+    for col in schema.get("columns") or []:
+        if col.get("role") == "numeric":
+            return str(col.get("name"))
+    return None
+
+
+def _first_categorical_column(schema: dict[str, Any]) -> str | None:
+    for col in schema.get("columns") or []:
+        if col.get("role") != "numeric":
+            return str(col.get("name"))
     return None
 
 
@@ -202,8 +277,189 @@ def _upsert_step(
     return updated
 
 
-def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
-    """Deterministically plan/update the cleaning pipeline from natural language (blind)."""
+def _plan_data_command(
+    message: str,
+    lower: str,
+    schema: dict[str, Any],
+    target_col: str | None,
+) -> tuple[str, dict[str, str]] | None:
+    """Generate an isolated pandas data-execution command when requested."""
+    code_match = re.search(r"```(?:python)?\s*(.*?)```", message, flags=re.DOTALL)
+    if code_match:
+        snippet = code_match.group(1).strip()
+        if snippet:
+            return "已在隔離容器執行指定資料指令。", {"label": "自訂資料指令", "code": snippet}
+
+    if lower.startswith(("df.", "df[", "result =", "result=")):
+        return "已在隔離容器執行指定資料指令。", {"label": "自訂資料指令", "code": message}
+
+    is_inspect = any(
+        k in lower
+        for k in [
+            "查",
+            "看",
+            "檢",
+            "列",
+            "顯示",
+            "哪",
+            "多少",
+            "幾筆",
+            "count",
+            "check",
+            "show",
+            "inspect",
+            "list",
+            "preview",
+        ]
+    )
+    is_modify = any(
+        k in lower
+        for k in [
+            "去",
+            "刪",
+            "移",
+            "濾",
+            "清",
+            "加",
+            "建",
+            "重",
+            "drop",
+            "remove",
+            "filter",
+            "trim",
+            "dedup",
+            "clear",
+            "reset",
+            "add",
+            "standard",
+        ]
+    )
+
+    head_match = re.search(r"前\s*(\d+)\s*[筆列]", message)
+    if head_match or any(
+        k in lower for k in ["前幾筆", "看前", "head", "預覽", "看資料", "顯示資料"]
+    ):
+        n = int(head_match.group(1)) if head_match else 10
+        n = max(1, min(n, 200))
+        return (
+            f"已於隔離容器執行指令：顯示目前資料前 {n} 筆。",
+            {"label": f"查看前 {n} 筆資料", "code": f"df.head({n})"},
+        )
+
+    tail_match = re.search(r"後\s*(\d+)\s*[筆列]", message)
+    if tail_match or any(k in lower for k in ["後幾筆", "最後幾筆", "tail"]):
+        n = int(tail_match.group(1)) if tail_match else 10
+        n = max(1, min(n, 200))
+        return (
+            f"已於隔離容器執行指令：顯示目前資料後 {n} 筆。",
+            {"label": f"查看後 {n} 筆資料", "code": f"df.tail({n})"},
+        )
+
+    if (
+        any(k in lower for k in ["缺失", "缺值", "空值", "遺漏", "missing", "isna", "null"])
+        and is_inspect
+        and not is_modify
+    ):
+        return (
+            "已於隔離容器執行缺失值檢查（結果僅呈現於左側 Output 視窗）。",
+            {
+                "label": "檢查各欄位缺失值",
+                "code": (
+                    "result = pd.DataFrame({\n"
+                    "    'column': df.columns,\n"
+                    "    'missing_count': [int(df[c].isna().sum()) for c in df.columns],\n"
+                    "    'missing_ratio': [round(float(df[c].isna().mean()), 4) for c in df.columns],\n"
+                    "})"
+                ),
+            },
+        )
+
+    if any(k in lower for k in ["統計", "摘要", "describe", "平均", "中位數", "標準差", "summary"]):
+        return (
+            "已於隔離容器執行資料摘要統計（結果僅呈現於左側 Output 視窗）。",
+            {
+                "label": "數值與欄位摘要統計",
+                "code": "result = df.describe(include='all').T.reset_index().rename(columns={'index': 'column'})",
+            },
+        )
+
+    if (
+        any(k in lower for k in ["負數", "負值", "小於0", "小於 0", "negative"])
+        and is_inspect
+        and not is_modify
+    ):
+        col = target_col or _first_numeric_column(schema)
+        if col:
+            return (
+                f"已於隔離容器篩選 `{col}` 小於 0 的資料列。",
+                {"label": f"檢查 {col} 負數列", "code": f"df[df[{col!r}] < 0]"},
+            )
+
+    if any(k in lower for k in ["重複", "dup"]) and is_inspect and not is_modify:
+        return (
+            "已於隔離容器檢查重複資料列。",
+            {"label": "檢查重複資料列", "code": "df[df.duplicated(keep=False)]"},
+        )
+
+    cat_col = _find_categorical_column(message, schema) or _first_categorical_column(schema)
+    num_col = target_col or _first_numeric_column(schema)
+    if cat_col and num_col and (
+        any(k in lower for k in ["分組", "依各", "各個", "各部門", "groupby"])
+        or ("各" in message and any(k in lower for k in ["計算", "加總", "平均", "統計", "看", "sum", "mean", "avg"]))
+    ):
+        return (
+            f"已依 `{cat_col}` 分組計算 `{num_col}` 統計量。",
+            {
+                "label": f"依 {cat_col} 分組統計 {num_col}",
+                "code": (
+                    f"result = df.groupby({cat_col!r}, dropna=False)[{num_col!r}]"
+                    ".agg(['count', 'mean', 'median', 'min', 'max']).reset_index()"
+                ),
+            },
+        )
+
+    if any(k in lower for k in ["分佈", "分布", "唯一", "類別", "計數", "value_counts", "distinct", "unique"]):
+        col = _find_any_column(message, schema) or _first_categorical_column(schema) or _first_column(schema)
+        if col:
+            return (
+                f"已計算 `{col}` 欄位分佈計數。",
+                {
+                    "label": f"查看 {col} 分佈計數",
+                    "code": f"result = df[{col!r}].value_counts(dropna=False).reset_index()",
+                },
+            )
+
+    if any(k in lower for k in ["排序", "最高", "最低", "前幾大", "sort", "top"]):
+        col = target_col or _first_numeric_column(schema)
+        if col:
+            asc = any(k in lower for k in ["由小到大", "升冪", "最低", "最小", "asc"])
+            return (
+                f"已依 `{col}` 排序並輸出前 20 筆。",
+                {"label": f"依 {col} 排序", "code": f"df.sort_values(by={col!r}, ascending={asc}).head(20)"},
+            )
+
+    if any(k in lower for k in ["欄位", "型別", "幾筆", "幾欄", "shape", "dtype", "info"]) and not is_modify:
+        return (
+            "已於隔離容器檢視欄位型別與非空筆數。",
+            {
+                "label": "檢視欄位型別與非空筆數",
+                "code": (
+                    "result = pd.DataFrame({\n"
+                    "    'column': df.columns,\n"
+                    "    'dtype': [str(df[c].dtype) for c in df.columns],\n"
+                    "    'non_null': [int(df[c].notna().sum()) for c in df.columns],\n"
+                    "})"
+                ),
+            },
+        )
+
+    return None
+
+
+def plan_offline(
+    blind_context: dict[str, Any],
+) -> tuple[str, list[dict[str, Any]], dict[str, str] | None]:
+    """Deterministically plan/update cleaning pipeline and/or data command (blind)."""
     message = str(blind_context.get("user_message", "")).strip()
     lower = message.lower()
     pipeline = [dict(step) for step in (blind_context.get("current_pipeline") or [])]
@@ -212,9 +468,9 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
     numbers = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", message)]
 
     if any(k in lower for k in ["清空", "重置", "歸零", "空白流程", "clear", "reset"]):
-        return "已清空所有清理步驟，流程圖恢復為空白狀態。", []
+        return "已清空所有清理步驟，流程圖恢復為空白狀態。", [], None
 
-    if any(k in lower for k in ["標準", "全部", "一鍵", "full", "standard"]):
+    if any(k in lower for k in ["標準", "一鍵", "full", "standard"]):
         full_steps: list[dict[str, Any]] = [
             {"op": "trim_whitespace"},
             {"op": "drop_duplicates"},
@@ -230,7 +486,13 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
             "已建立標準 5 步驟盲測清理流程"
             "（清除前後空白 → 去除重複列 → 缺失比例過濾 → 移除負數 → IQR 離群值過濾）。",
             full_steps,
+            None,
         )
+
+    cmd_pair = _plan_data_command(message, lower, schema, target_col)
+    if lower.startswith(("df.", "df[", "result =", "result=")) or "```" in message:
+        assert cmd_pair is not None
+        return cmd_pair[0], pipeline, cmd_pair[1]
 
     is_remove = (
         any(k in lower for k in ["取消", "拿掉", "撤銷", "delete step", "remove step"])
@@ -251,25 +513,36 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
         for op, kws in remove_map.items():
             if any(kw in lower for kw in kws):
                 new_pipe = [s for s in pipeline if s.get("op") != op]
-                return f"已從流程中移除步驟 `{op}`。", new_pipe
+                return f"已從流程中移除步驟 `{op}`。", new_pipe, None
         if numbers and 1 <= int(numbers[0]) <= len(pipeline):
             idx = int(numbers[0]) - 1
             removed = pipeline.pop(idx)
-            return f"已移除第 {idx + 1} 步驟（`{removed.get('op')}`）。", pipeline
+            return f"已移除第 {idx + 1} 步驟（`{removed.get('op')}`）。", pipeline, None
         if pipeline:
             removed = pipeline.pop()
-            return f"已移除最後一個步驟（`{removed.get('op')}`）。", pipeline
+            return f"已移除最後一個步驟（`{removed.get('op')}`）。", pipeline, None
+
+    is_inspect_only = cmd_pair is not None and not any(
+        k in lower
+        for k in ["去", "刪", "移", "濾", "清", "加", "drop", "remove", "filter", "trim", "dedup", "add"]
+    )
+    if is_inspect_only and cmd_pair is not None:
+        return cmd_pair[0], pipeline, cmd_pair[1]
 
     added: list[str] = []
     if any(k in lower for k in ["空白", "前後空白", "trim", "whitespace"]):
         pipeline = _upsert_step(pipeline, {"op": "trim_whitespace"})
         added.append("trim_whitespace")
 
-    if any(k in lower for k in ["重複", "去重", "duplicate", "dedup"]):
+    if any(k in lower for k in ["重複", "去重", "duplicate", "dedup"]) and (
+        not is_inspect_only
+    ):
         pipeline = _upsert_step(pipeline, {"op": "drop_duplicates"})
         added.append("drop_duplicates")
 
-    if any(k in lower for k in ["缺失", "缺值", "遺漏", "missing"]):
+    if any(k in lower for k in ["缺失", "缺值", "遺漏", "missing"]) and (
+        any(k in lower for k in ["濾", "刪", "移", "去", "drop", "filter", "比例"])
+    ):
         ratio = numbers[0] if numbers and 0.0 <= numbers[0] <= 1.0 else 0.5
         pipeline = _upsert_step(
             pipeline, {"op": "drop_missing_rows", "max_missing_ratio": ratio}
@@ -306,15 +579,26 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
         pipeline = _upsert_step(pipeline, step)
         added.append("filter_range")
 
+    if added and cmd_pair is not None:
+        return (
+            "已更新清理流程（" + "、".join(added) + "），並執行資料指令。",
+            pipeline,
+            cmd_pair[1],
+        )
+
     if added:
         return (
             "盲測 AI 已更新清理流程，包含：" + "、".join(added) + "。",
             pipeline,
+            None,
         )
 
+    if cmd_pair is not None:
+        return cmd_pair[0], pipeline, cmd_pair[1]
+
     return (
-        "我無法看見您的原始 CSV 資料，僅能看到欄位結構（Schema）。請告訴我要新增或調整的允許步驟，"
-        "例如：清除前後空白、去除重複列、缺失比例過濾（如 0.5）、移除負數、"
-        "IQR 離群值過濾（如 1.5）、數值範圍過濾，或輸入「建立標準清理流程」。",
+        "我僅能看到欄位結構（0 筆原始資料）。請下達流程圖步驟指令（例如：清除前後空白、去除重複列、"
+        "移除負數、IQR 1.5 離群值過濾）或資料執行指令（例如：查看前 10 筆、檢查缺失值、摘要統計）。",
         pipeline,
+        None,
     )

@@ -9,6 +9,7 @@ from typing import Any
 import requests
 
 ENDPOINT = "/predict"
+EXECUTE_ENDPOINT = "/execute"
 SCHEMA_ENDPOINT = "/schema"
 TIMEOUT_SECONDS = 30
 
@@ -122,5 +123,56 @@ def send(
         return (
             False,
             f"The backend rejected the file (HTTP {response.status_code}): {detail}",
+        )
+    return True, body
+
+
+def execute(
+    base_url: str,
+    name: str,
+    content: bytes,
+    pipeline: list[dict[str, Any]] | None = None,
+    code: str | None = None,
+    max_rows: int = 200,
+) -> tuple[bool, object]:
+    """POST CSV, pipeline JSON, and optional data command to backend /execute."""
+    address = f"{base_url}{EXECUTE_ENDPOINT}"
+    form_data: dict[str, str] = {"max_rows": str(max_rows)}
+    if pipeline is not None:
+        form_data["pipeline"] = json.dumps(pipeline)
+    if code is not None and code.strip():
+        form_data["code"] = code
+
+    try:
+        response = requests.post(
+            address,
+            files={"file": (name, content, "text/csv")},
+            data=form_data,
+            timeout=TIMEOUT_SECONDS,
+        )
+    except requests.ConnectionError:
+        return (
+            False,
+            f"無法連線至後端容器（{address}），請確認後端服務是否正常運行。",
+        )
+    except requests.Timeout:
+        return (
+            False,
+            f"後端容器（{address}）超過 {TIMEOUT_SECONDS} 秒未回應。",
+        )
+
+    try:
+        body = response.json()
+    except requests.exceptions.JSONDecodeError:
+        return (
+            False,
+            f"後端容器回傳非 JSON 回應（HTTP {response.status_code}）。",
+        )
+
+    if not response.ok:
+        detail = body.get("detail", body) if isinstance(body, dict) else body
+        return (
+            False,
+            f"後端拒絕執行請求（HTTP {response.status_code}）：{detail}",
         )
     return True, body
