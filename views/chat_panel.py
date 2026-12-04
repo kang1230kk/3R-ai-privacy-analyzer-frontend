@@ -530,6 +530,7 @@ export default function(component) {
     : "請先至「資料檢視」匯入資料...";
 
   let mentionState = { open: false, atStart: -1, query: "", filtered: [], activeIdx: 0 };
+  let suppressNewline = false;
 
   function autoResize() {
     input.style.height = "auto";
@@ -664,17 +665,32 @@ export default function(component) {
     refreshMention();
   };
 
+  input.onbeforeinput = (e) => {
+    if (suppressNewline && e.inputType === "insertLineBreak") {
+      e.preventDefault();
+      suppressNewline = false;
+    }
+  };
+
+  input.onkeyup = (e) => {
+    if (e.key === "Enter") {
+      suppressNewline = false;
+    }
+  };
+
   input.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (mentionState.open && mentionState.filtered.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
+        e.stopPropagation();
         mentionState.activeIdx = (mentionState.activeIdx + 1) % mentionState.filtered.length;
         renderMentionMenu();
         return;
       }
       if (e.key === "ArrowUp") {
         e.preventDefault();
+        e.stopPropagation();
         mentionState.activeIdx =
           (mentionState.activeIdx - 1 + mentionState.filtered.length) % mentionState.filtered.length;
         renderMentionMenu();
@@ -682,17 +698,22 @@ export default function(component) {
       }
       if (e.key === "Enter" || e.key === "Tab") {
         e.preventDefault();
+        e.stopPropagation();
+        suppressNewline = true;
         insertMention(mentionState.filtered[mentionState.activeIdx]);
         return;
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         hideMention();
         return;
       }
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      e.stopPropagation();
+      suppressNewline = true;
       submitMessage();
     }
   };
