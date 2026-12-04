@@ -107,48 +107,144 @@ DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
 ]
 
 
+def build_end_to_end_script(
+    flowchart_steps: list[dict[str, Any]] | None,
+    pipeline: list[dict[str, Any]] | None,
+) -> str:
+    """Assemble the complete end-to-end cleaning Python function from pipeline steps."""
+    steps = [s for s in (flowchart_steps or [])[1:] if isinstance(s, dict)]
+    if not steps and pipeline:
+        steps = [dict(s) for s in pipeline]
+
+    lines = [
+        "import numpy as np",
+        "import pandas as pd",
+        "",
+        "def clean_data(df: pd.DataFrame) -> pd.DataFrame:",
+        '    """End-to-end data cleaning pipeline (input: raw df -> output: cleaned df)."""',
+        "    df = df.copy()",
+    ]
+    if not steps:
+        lines.append("    # 尚未新增清理步驟")
+        lines.append("    return df")
+        return "\n".join(lines)
+
+    for idx, step in enumerate(steps, start=1):
+        title = str(step.get("title") or step.get("step") or step.get("op") or f"步驟 {idx}")
+        desc = str(step.get("description") or "").strip()
+        code = str(step.get("code") or "").strip() or f"# op: {step.get('op', '')}"
+        lines.append("")
+        lines.append(f"    # Step {idx}: {title}")
+        if desc:
+            lines.append(f"    # {desc}")
+        for code_line in code.splitlines():
+            lines.append(f"    {code_line}" if code_line.strip() else "")
+
+    lines.append("")
+    lines.append("    return df")
+    return "\n".join(lines)
+
+
 def build_blind_ai_context(
     metadata: dict[str, Any],
     current_pipeline: list[dict[str, Any]],
     step_catalog: list[dict[str, Any]],
     user_message: str,
+    *,
+    conversation_history: list[dict[str, Any]] | None = None,
+    last_execution: dict[str, Any] | None = None,
+    current_script: str | None = None,
 ) -> dict[str, Any]:
-    """Construct an AI-safe context containing ONLY schema, ops, pipeline, and request.
+    """Construct an AI-safe context: ONLY schema, code/pipeline, chat history, and errors.
 
-    Raw CSV rows, missing counts, unique counts, and cleaning outputs are strictly omitted.
+    Raw CSV rows, missing counts, unique counts, and execution output values are strictly omitted.
     """
     safe_columns = [
         {"name": str(col.get("name")), "role": str(col.get("role"))}
         for col in (metadata.get("columns") or [])
     ]
-    return {
+    allowed_steps = [
+        {
+            "op": item["op"],
+            "description": item.get("description", ""),
+            "params": item.get("params", []),
+        }
+        for item in step_catalog
+    ]
+    if not any(item.get("op") == "custom_code" for item in allowed_steps):
+        allowed_steps.append(
+            {
+                "op": "custom_code",
+                "description": "自由撰寫任意安全 pandas 清理程式碼轉換 df（需附 title、description、code）。",
+                "params": [
+                    {"name": "title", "type": "text"},
+                    {"name": "description", "type": "text"},
+                    {"name": "code", "type": "text"},
+                ],
+            }
+        )
+
+    ctx: dict[str, Any] = {
         "schema": {
             "n_rows": int(metadata.get("n_rows_before", 0)),
             "n_cols": int(metadata.get("n_cols", len(safe_columns))),
             "columns": safe_columns,
         },
         "current_pipeline": [dict(step) for step in current_pipeline],
-        "allowed_steps": [
-            {
-                "op": item["op"],
-                "description": item.get("description", ""),
-                "params": item.get("params", []),
-            }
-            for item in step_catalog
-        ],
+        "allowed_steps": allowed_steps,
         "user_message": user_message.strip(),
     }
+    if current_script:
+        ctx["current_script"] = current_script
+    if conversation_history:
+        ctx["conversation_history"] = [
+            {
+                "role": str(msg.get("role", "user")),
+                "content": str(msg.get("content", "")),
+            }
+            for msg in conversation_history[-10:]
+            if msg.get("content")
+        ]
+    if last_execution:
+        safe_exec: dict[str, Any] = {}
+        if last_execution.get("kind"):
+            safe_exec["kind"] = str(last_execution["kind"])
+        if last_execution.get("step_title"):
+            safe_exec["step_title"] = str(last_execution["step_title"])
+        if last_execution.get("code"):
+            safe_exec["code"] = str(last_execution["code"])
+        if last_execution.get("error"):
+            safe_exec["error"] = str(last_execution["error"])
+        if safe_exec:
+            ctx["last_execution"] = safe_exec
+    return ctx
 
 
 def validate_planned_pipeline(
     pipeline: list[dict[str, Any]], allowed_ops: set[str]
 ) -> list[dict[str, Any]]:
-    """Verify every planned step uses an allowlisted operation."""
+    """Verify every planned step uses an allowlisted operation or valid custom_code."""
+    permitted = set(allowed_ops) | {"custom_code"}
     sanitized: list[dict[str, Any]] = []
     for step in pipeline:
-        if not isinstance(step, dict) or step.get("op") not in allowed_ops:
-            raise ValueError(f"Disallowed or invalid AI pipeline step（不允許或無效的 AI 步驟）：{step!r}")
-        sanitized.append(dict(step))
+        if not isinstance(step, dict) or step.get("op") not in permitted:
+            raise ValueError(
+                f"Disallowed or invalid AI pipeline step（不允許或無效的 AI 步驟）：{step!r}"
+            )
+        cleaned = dict(step)
+        if cleaned.get("op") == "custom_code":
+            code_text = str(cleaned.get("code") or "").strip()
+            if not code_text:
+                raise ValueError(
+                    "Disallowed or invalid AI pipeline step（custom_code 缺少程式碼）："
+                    f"{step!r}"
+                )
+            cleaned["code"] = code_text
+            cleaned["title"] = str(cleaned.get("title") or "自訂清理步驟")
+            cleaned["description"] = str(
+                cleaned.get("description") or "執行自訂 pandas 資料清理轉換。"
+            )
+        sanitized.append(cleaned)
     return sanitized
 
 
@@ -696,10 +792,14 @@ def plan_offline(
         assert cmd_pair is not None
         return cmd_pair[0], pipeline, cmd_pair[1]
 
+    is_add_intent = any(
+        k in lower for k in ["加入", "新增", "加上", "添加", "插入", "add ", "insert"]
+    )
     is_remove = (
         any(k in lower for k in ["取消", "拿掉", "撤銷", "delete step", "remove step"])
         or (
-            any(k in lower for k in ["刪除", "移除", "remove", "delete"])
+            not is_add_intent
+            and any(k in lower for k in ["刪除", "移除", "remove", "delete"])
             and any(k in lower for k in ["步驟", "step", "#"])
         )
     )
@@ -742,14 +842,69 @@ def plan_offline(
         pipeline = _upsert_step(pipeline, {"op": "drop_duplicates"})
         added.append("drop_duplicates")
 
-    if any(k in lower for k in ["缺失", "缺值", "遺漏", "missing"]) and (
-        any(k in lower for k in ["濾", "刪", "移", "去", "drop", "filter", "比例"])
-    ):
-        ratio = numbers[0] if numbers and 0.0 <= numbers[0] <= 1.0 else 0.5
-        pipeline = _upsert_step(
-            pipeline, {"op": "drop_missing_rows", "max_missing_ratio": ratio}
+    has_na_kw = (
+        any(k in lower for k in ["缺失", "缺值", "空值", "遺漏", "漏值", "missing"])
+        or bool(re.search(r"(?<![a-z0-9_])(?:na|nan|null)(?![a-z0-9_])", lower))
+    )
+    has_drop_kw = any(k in lower for k in ["濾", "刪", "移", "去", "drop", "filter", "remove"])
+    is_prepend = any(k in lower for k in ["最一開始", "最前面", "第一步", "開頭", "之前", "前，加入", "前加入"])
+
+    if has_na_kw and has_drop_kw and any(k in lower for k in ["變數", "欄位", "column", "col"]):
+        cheng_m = re.search(r"(\d+(?:\.\d+)?)\s*成", message)
+        pct_m = re.search(r"(\d+(?:\.\d+)?)\s*%", message)
+        ratio_m = re.search(r"(0\.\d+)", message)
+        if cheng_m:
+            threshold = float(cheng_m.group(1)) / 10.0
+            pct_label = f"{int(round(threshold * 100))}%"
+        elif pct_m:
+            threshold = float(pct_m.group(1)) / 100.0
+            pct_label = f"{pct_m.group(1)}%"
+        elif ratio_m:
+            threshold = float(ratio_m.group(1))
+            pct_label = f"{int(round(threshold * 100))}%"
+        else:
+            threshold = 0.8
+            pct_label = "80%"
+        threshold = max(0.0, min(1.0, threshold))
+        col_step = {
+            "op": "custom_code",
+            "title": f"刪除缺失超過 {pct_label} 的變數",
+            "description": f"移除缺失值比例高於 {pct_label} 的欄位，僅保留有效資訊足夠的變數。",
+            "code": f"df = df.loc[:, df.isna().mean() <= {threshold:.2f}].copy()",
+        }
+        pipeline = [s for s in pipeline if s.get("title") != col_step["title"]]
+        if is_prepend:
+            pipeline.insert(0, col_step)
+        else:
+            pipeline.append(col_step)
+        return (
+            f"已於清理流程{'最前面' if is_prepend else ''}加入步驟「{col_step['title']}」。",
+            pipeline,
+            None,
         )
-        added.append(f"drop_missing_rows(max_missing_ratio={ratio})")
+
+    if has_na_kw and has_drop_kw:
+        cnt_m = re.search(r"(?:超過|大於|>)\s*(\d+)\s*[個筆欄]", message)
+        if cnt_m:
+            max_na = int(cnt_m.group(1))
+            row_step = {
+                "op": "custom_code",
+                "title": f"刪除缺失超過 {max_na} 個欄位的樣本",
+                "description": f"移除單一資料列中缺失欄位數超過 {max_na} 個的樣本，確保資料完整度。",
+                "code": f"df = df.loc[df.isna().sum(axis=1) <= {max_na}].copy()",
+            }
+            pipeline = [s for s in pipeline if s.get("title") != row_step["title"]]
+            if is_prepend:
+                pipeline.insert(0, row_step)
+            else:
+                pipeline.append(row_step)
+            added.append(row_step["title"])
+        else:
+            ratio = numbers[0] if numbers and 0.0 <= numbers[0] <= 1.0 else 0.5
+            pipeline = _upsert_step(
+                pipeline, {"op": "drop_missing_rows", "max_missing_ratio": ratio}
+            )
+            added.append(f"drop_missing_rows(max_missing_ratio={ratio})")
 
     if any(k in lower for k in ["負數", "負值", "小於0", "小於 0", "negative"]):
         step: dict[str, Any] = {"op": "drop_negative"}

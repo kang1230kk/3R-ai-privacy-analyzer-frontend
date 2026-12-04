@@ -7,6 +7,7 @@ import requests
 from planner import (
     DEFAULT_STEP_CATALOG,
     build_blind_ai_context,
+    build_end_to_end_script,
     build_offline_thinking,
     plan_offline,
     plan_with_bridge,
@@ -45,6 +46,20 @@ def test_build_blind_ai_context_strips_counts_and_outputs():
     assert "missing_count" not in serialized
     assert "n_unique" not in serialized
     assert "before_summary" not in serialized
+
+    ctx_full = build_blind_ai_context(
+        SAMPLE_META,
+        [],
+        DEFAULT_STEP_CATALOG,
+        "修一下錯誤",
+        conversation_history=[{"role": "user", "content": "看一下各欄位"}],
+        last_execution={"kind": "command", "code": "df['bad']", "error": "KeyError: 'bad'"},
+        current_script="def clean_data(df):\n    return df",
+    )
+    assert len(ctx_full["conversation_history"]) == 1
+    assert ctx_full["last_execution"]["error"] == "KeyError: 'bad'"
+    assert "clean_data" in ctx_full["current_script"]
+    assert any(s["op"] == "custom_code" for s in ctx_full["allowed_steps"])
 
 
 def test_plan_offline_incremental_chinese_and_english():
@@ -112,6 +127,30 @@ def test_plan_offline_incremental_chinese_and_english():
     _, pipe4, cmd4 = plan_offline(ctx4)
     assert pipe4 == []
     assert cmd4 is None
+
+
+def test_plan_offline_custom_code_na_column_prepend_and_script():
+    """Offline planner supports custom_code NA column drop prepended before existing steps."""
+    existing = [{"op": "drop_missing_rows", "max_missing_ratio": 0.5}]
+    ctx = build_blind_ai_context(
+        SAMPLE_META,
+        existing,
+        DEFAULT_STEP_CATALOG,
+        "在最一開始，刪除NA超過3個的樣本前，加入一個步驟，刪除NA超過8成的變數",
+    )
+    reply, pipe, cmd = plan_offline(ctx)
+    assert cmd is None
+    assert len(pipe) == 2
+    assert pipe[0]["op"] == "custom_code"
+    assert "80%" in pipe[0]["title"]
+    assert "df.isna().mean() <= 0.80" in pipe[0]["code"]
+    assert pipe[1]["op"] == "drop_missing_rows"
+    assert "最前面" in reply
+
+    script = build_end_to_end_script(None, pipe)
+    assert "def clean_data(df: pd.DataFrame) -> pd.DataFrame:" in script
+    assert "df.isna().mean() <= 0.80" in script
+    assert "return df" in script
 
 
 def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):

@@ -12,6 +12,7 @@ from planner import (
     DEFAULT_STEP_CATALOG,
     MODEL_OPTIONS,
     build_blind_ai_context,
+    build_end_to_end_script,
     build_offline_thinking,
     plan_offline,
     plan_with_bridge_full,
@@ -598,6 +599,36 @@ export default function(component) {
   const BOT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>';
   const CHEVRON_SVG = '<svg class="thinking-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
 
+  // Persist pending optimistic state across intermediate Streamlit reruns
+  const pending = parentElement._pendingSend || null;
+  if (pending && Number(lastNonce) >= Number(pending.nonce)) {
+    parentElement._pendingSend = null;
+  }
+  const activePending = parentElement._pendingSend || null;
+  const isPending = Boolean(activePending);
+
+  function appendLivePending(text) {
+    const userRow = document.createElement("div");
+    userRow.className = "msg-row user";
+    const userBubble = document.createElement("div");
+    userBubble.className = "msg-bubble";
+    userBubble.innerHTML = formatMessageHtml(text, colSet);
+    userRow.appendChild(userBubble);
+    feed.appendChild(userRow);
+
+    const thinkRow = document.createElement("div");
+    thinkRow.className = "msg-row assistant";
+    const av = document.createElement("div");
+    av.className = "bot-avatar thinking-active";
+    av.innerHTML = BOT_SVG;
+    const liveWrap = document.createElement("div");
+    liveWrap.className = "thinking-live";
+    liveWrap.innerHTML = '<span class="thinking-shimmer">正在思考...</span>';
+    thinkRow.appendChild(av);
+    thinkRow.appendChild(liveWrap);
+    feed.appendChild(thinkRow);
+  }
+
   // Render messages (empty when chat_history is empty)
   feed.innerHTML = "";
   let lastAssistantIdx = -1;
@@ -650,6 +681,9 @@ export default function(component) {
     }
     feed.appendChild(row);
   });
+  if (isPending) {
+    appendLivePending(activePending.text);
+  }
   feed.scrollTop = feed.scrollHeight;
 
   // Reset input only when a sent message was just processed
@@ -659,11 +693,14 @@ export default function(component) {
     input.dataset.lastNonce = String(lastNonce);
   }
 
-  input.disabled = !hasData;
-  btnAt.disabled = !hasData || columns.length === 0;
-  input.placeholder = hasData
-    ? "輸入指令，輸入 @ 可標記欄位..."
-    : "請先至「資料檢視」匯入資料...";
+  input.disabled = !hasData || isPending;
+  btnAt.disabled = !hasData || isPending || columns.length === 0;
+  modelSelect.disabled = isPending;
+  input.placeholder = !hasData
+    ? "請先至「資料檢視」匯入資料..."
+    : isPending
+    ? "AI 正在思考並執行..."
+    : "輸入指令，輸入 @ 可標記欄位...";
 
   let mentionState = { open: false, atStart: -1, query: "", filtered: [], activeIdx: 0 };
   let suppressNewline = false;
@@ -674,7 +711,7 @@ export default function(component) {
   }
 
   function updateSendState() {
-    btnSend.disabled = !hasData || !input.value.trim();
+    btnSend.disabled = !hasData || Boolean(parentElement._pendingSend) || !input.value.trim();
   }
 
   function hideMention() {
@@ -776,34 +813,20 @@ export default function(component) {
 
   function submitMessage() {
     const text = input.value.trim();
-    if (!hasData || !text) return;
+    if (!hasData || !text || parentElement._pendingSend) return;
     hideMention();
     const nonce = Date.now();
+    parentElement._pendingSend = { nonce, text };
     input.value = "";
     input.dataset.lastNonce = String(nonce);
+    input.disabled = true;
+    btnAt.disabled = true;
+    modelSelect.disabled = true;
     autoResize();
     updateSendState();
 
     // Optimistically show user message + live AI thinking indicator
-    const userRow = document.createElement("div");
-    userRow.className = "msg-row user";
-    const userBubble = document.createElement("div");
-    userBubble.className = "msg-bubble";
-    userBubble.innerHTML = formatMessageHtml(text, colSet);
-    userRow.appendChild(userBubble);
-    feed.appendChild(userRow);
-
-    const thinkRow = document.createElement("div");
-    thinkRow.className = "msg-row assistant";
-    const av = document.createElement("div");
-    av.className = "bot-avatar thinking-active";
-    av.innerHTML = BOT_SVG;
-    const liveWrap = document.createElement("div");
-    liveWrap.className = "thinking-live";
-    liveWrap.innerHTML = '<span class="thinking-shimmer">正在思考...</span>';
-    thinkRow.appendChild(av);
-    thinkRow.appendChild(liveWrap);
-    feed.appendChild(thinkRow);
+    appendLivePending(text);
     feed.scrollTop = feed.scrollHeight;
 
     setTriggerValue("action", {
@@ -904,6 +927,7 @@ export default function(component) {
   };
 
   btnClear.onclick = () => {
+    parentElement._pendingSend = null;
     setTriggerValue("action", { type: "clear", nonce: Date.now() });
   };
 
@@ -939,6 +963,7 @@ def studio_columns() -> tuple[Any, Any | None]:
         st.session_state["selected_model_label"] = MODEL_LABELS[0]
     st.session_state.setdefault("chat_history", [])
     st.session_state.setdefault("last_ai_context", None)
+    st.session_state.setdefault("last_ai_exec_meta", None)
     st.session_state.setdefault("last_output", None)
     st.session_state.setdefault("last_chat_nonce", 0)
 
@@ -956,7 +981,7 @@ def render_reopen_chat_button() -> None:
 
 
 def handle_ai_prompt(user_prompt: str) -> None:
-    """Run AI planner (flowchart +/or data command) without exposing raw CSV or outputs."""
+    """Run AI planner (end-to-end script +/or data command) with zero raw data exposure."""
     result = st.session_state["result"]
     metadata = result.get("metadata") or {}
     pipeline = st.session_state.get("pipeline") or []
@@ -965,7 +990,17 @@ def handle_ai_prompt(user_prompt: str) -> None:
         st.session_state.get("selected_model_label", MODEL_LABELS[0])
     ]
 
-    blind_context = build_blind_ai_context(metadata, pipeline, step_catalog, user_prompt)
+    prior_history = list(st.session_state.get("chat_history") or [])
+    current_script = build_end_to_end_script(result.get("flowchart_steps"), pipeline)
+    blind_context = build_blind_ai_context(
+        metadata,
+        pipeline,
+        step_catalog,
+        user_prompt,
+        conversation_history=prior_history,
+        last_execution=st.session_state.get("last_ai_exec_meta"),
+        current_script=current_script,
+    )
     st.session_state["last_ai_context"] = blind_context
     st.session_state.setdefault("chat_history", []).append(
         {"role": "user", "content": user_prompt}
@@ -1007,6 +1042,15 @@ def handle_ai_prompt(user_prompt: str) -> None:
     )
     duration_s = round(time.perf_counter() - t0, 1)
     if not ok_exec or not isinstance(body, dict):
+        st.session_state["last_ai_exec_meta"] = {
+            "kind": "execute_error",
+            "code": (
+                command["code"]
+                if command
+                else build_end_to_end_script(None, new_pipeline)
+            ),
+            "error": str(body),
+        }
         st.session_state["chat_history"].append(
             {
                 "role": "assistant",
@@ -1021,14 +1065,45 @@ def handle_ai_prompt(user_prompt: str) -> None:
     st.session_state["result"] = body["analysis"]
     st.session_state["cleaned_preview"] = body.get("cleaned_preview")
 
+    step_error = body.get("step_error")
     execution = body.get("execution")
-    if command is not None and execution is not None:
+    final_reply = reply
+
+    if isinstance(step_error, dict):
+        st.session_state["last_ai_exec_meta"] = {
+            "kind": "pipeline_step",
+            "step_title": step_error.get("title"),
+            "code": step_error.get("code"),
+            "error": step_error.get("error"),
+        }
+        st.session_state["last_output"] = {
+            "kind": "step_error",
+            "label": f"步驟執行錯誤：{step_error.get('title') or '清理步驟'}",
+            "step_error": step_error,
+        }
+        err_msg = step_error.get("error") or "未知錯誤"
+        final_reply = (
+            f"{reply}\n\n⚠️ 步驟「{step_error.get('title') or '清理步驟'}」"
+            f"執行錯誤：`{err_msg}`（你可以直接請我修正）。"
+        )
+    elif command is not None and execution is not None:
+        st.session_state["last_ai_exec_meta"] = {
+            "kind": "command",
+            "code": execution.get("code") or command.get("code"),
+            "error": None if execution.get("ok") else execution.get("error"),
+        }
         st.session_state["last_output"] = {
             "kind": "command",
             "label": command["label"],
             "execution": execution,
         }
+        if not execution.get("ok"):
+            err_msg = execution.get("error") or "未知錯誤"
+            final_reply = (
+                f"{reply}\n\n⚠️ 指令執行錯誤：`{err_msg}`（你可以直接請我修正）。"
+            )
     else:
+        st.session_state["last_ai_exec_meta"] = None
         st.session_state["last_output"] = {
             "kind": "pipeline",
             "label": "清理後資料輸出",
@@ -1037,7 +1112,7 @@ def handle_ai_prompt(user_prompt: str) -> None:
     st.session_state["chat_history"].append(
         {
             "role": "assistant",
-            "content": reply,
+            "content": final_reply,
             "thinking": thinking,
             "duration_s": duration_s,
         }
@@ -1088,6 +1163,7 @@ def render_blind_ai_panel(chat_col: Any, *, has_data: bool) -> None:
 
     if act_type == "clear":
         st.session_state["chat_history"] = []
+        st.session_state["last_ai_exec_meta"] = None
         st.rerun()
         return
 
