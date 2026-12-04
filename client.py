@@ -176,3 +176,74 @@ def execute(
             f"後端拒絕執行請求（HTTP {response.status_code}）：{detail}",
         )
     return True, body
+
+
+def fetch_github_repos(bridge_url: str) -> tuple[bool, dict[str, Any] | str]:
+    """GET authenticated user's GitHub repositories via the host AI Bridge."""
+    address = f"{bridge_url.rstrip('/')}/github/repos"
+    try:
+        response = requests.get(address, timeout=20)
+    except requests.ConnectionError:
+        return (
+            False,
+            f"無法連線至本機 Bridge（{address}）。請確認本機已啟動 `python ai_bridge.py`。",
+        )
+    except requests.Timeout:
+        return False, f"讀取 GitHub 儲存庫清單逾時（{address}）。"
+
+    try:
+        body = response.json()
+    except requests.exceptions.JSONDecodeError:
+        return False, f"本機 Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。"
+
+    if not response.ok or not isinstance(body, dict):
+        detail = body.get("detail", body) if isinstance(body, dict) else body
+        return False, f"無法讀取 GitHub 儲存庫（HTTP {response.status_code}）：{detail}"
+    return True, body
+
+
+def push_to_github(
+    bridge_url: str,
+    *,
+    repo: str,
+    branch: str,
+    file_path: str,
+    commit_message: str,
+    script: str,
+    pipeline: list[dict[str, Any]] | None = None,
+    include_pipeline_json: bool = False,
+    create_pr: bool = False,
+) -> tuple[bool, dict[str, Any] | str]:
+    """POST cleaning script only (0 raw data) to host Bridge /github/push."""
+    address = f"{bridge_url.rstrip('/')}/github/push"
+    payload: dict[str, Any] = {
+        "repo": repo.strip(),
+        "branch": branch.strip(),
+        "file_path": file_path.strip(),
+        "commit_message": commit_message.strip(),
+        "script": script,
+        "include_pipeline_json": bool(include_pipeline_json),
+        "create_pr": bool(create_pr),
+    }
+    if include_pipeline_json and pipeline is not None:
+        payload["pipeline"] = [dict(s) for s in pipeline]
+
+    try:
+        response = requests.post(address, json=payload, timeout=45)
+    except requests.ConnectionError:
+        return (
+            False,
+            f"無法連線至本機 Bridge（{address}）。請確認本機已啟動 `python ai_bridge.py`。",
+        )
+    except requests.Timeout:
+        return False, f"推送至 GitHub 逾時（{address}）。"
+
+    try:
+        body = response.json()
+    except requests.exceptions.JSONDecodeError:
+        return False, f"本機 Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。"
+
+    if not response.ok or not isinstance(body, dict):
+        detail = body.get("detail", body) if isinstance(body, dict) else body
+        return False, f"推送至 GitHub 失敗（HTTP {response.status_code}）：{detail}"
+    return True, body

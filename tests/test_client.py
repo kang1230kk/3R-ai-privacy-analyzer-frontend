@@ -136,3 +136,51 @@ def test_execute_forwards_pipeline_and_code(monkeypatch):
     assert captured["url"] == "http://backend:8000/execute"
     assert json.loads(captured["data"]["pipeline"]) == [{"op": "trim_whitespace"}]
     assert captured["data"]["code"] == "df.head(5)"
+
+
+def test_github_repos_and_push_client(monkeypatch):
+    """GitHub bridge helpers list repos and push code-only payloads safely."""
+    mock_get = Mock()
+    mock_get.ok = True
+    mock_get.json.return_value = {
+        "ok": True,
+        "user": "tester",
+        "repos": [{"name": "tester/demo", "default_branch": "main", "is_private": False}],
+    }
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_get)
+    ok_r, repos_body = client.fetch_github_repos("http://host.docker.internal:8090")
+    assert ok_r is True
+    assert repos_body["repos"][0]["name"] == "tester/demo"
+
+    captured = {}
+    mock_post = Mock()
+    mock_post.ok = True
+    mock_post.json.return_value = {
+        "ok": True,
+        "file_url": "https://github.com/tester/demo/blob/main/clean_data.py",
+        "commit_url": "https://github.com/tester/demo/commit/abc123",
+    }
+
+    def fake_post(url, json, timeout):
+        captured["url"] = url
+        captured["json"] = json
+        return mock_post
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ok_p, push_body = client.push_to_github(
+        "http://host.docker.internal:8090",
+        repo="tester/demo",
+        branch="feat/clean",
+        file_path="clean_data.py",
+        commit_message="feat: add cleaning script",
+        script="def clean_data(df):\n    return df",
+        pipeline=[{"op": "custom_code", "title": "t", "description": "d", "code": "df = df"}],
+        include_pipeline_json=True,
+        create_pr=True,
+    )
+    assert ok_p is True
+    assert push_body["file_url"].endswith("clean_data.py")
+    assert captured["url"] == "http://host.docker.internal:8090/github/push"
+    assert captured["json"]["create_pr"] is True
+    assert captured["json"]["include_pipeline_json"] is True
+    assert "csv" not in captured["json"]
