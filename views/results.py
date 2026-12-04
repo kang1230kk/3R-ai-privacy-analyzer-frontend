@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime
+from pathlib import Path
 
 import streamlit as st
 
 from client import ai_bridge_url, fetch_github_repos, push_to_github
 from planner import build_end_to_end_script
+from session_store import (
+    apply_snapshot_to_session_state,
+    delete_session,
+    list_sessions,
+    load_session,
+    parse_snapshot_bytes,
+    save_session,
+    serialize_snapshot_bytes,
+    snapshot_from_session_state,
+)
 from views.chat_panel import (
     render_blind_ai_panel,
     render_reopen_chat_button,
@@ -16,6 +28,116 @@ from views.chat_panel import (
 from views.flowchart import render_interactive_flowchart
 
 _CUSTOM_REPO_OPTION = "手動輸入其他 Repository..."
+
+
+@st.dialog("工作階段管理")
+def _session_manager_dialog(has_data: bool) -> None:
+    """Modal dialog to save, load, delete, export, or import full studio sessions."""
+    tab_save, tab_load = st.tabs(["儲存目前進度", "載入已儲存工作階段"])
+
+    with tab_save:
+        if not has_data:
+            st.caption("尚未匯入資料。請先至「資料檢視」匯入 CSV，或切換至「載入已儲存工作階段」還原紀錄。")
+        else:
+            file_name = str(st.session_state.get("file_name") or "data.csv")
+            steps_cnt = len(st.session_state.get("pipeline") or [])
+            msgs_cnt = len(st.session_state.get("chat_history") or [])
+            has_out = st.session_state.get("last_output") is not None
+            st.caption(
+                f"將完整保存：流程圖（{steps_cnt} 步驟）、對話紀錄（{msgs_cnt} 則）、"
+                f"Output 視窗（{'含輸出' if has_out else '尚無輸出'}）與資料集（{file_name}）。"
+            )
+            default_name = f"{Path(file_name).stem} · {datetime.now().strftime('%m-%d %H:%M')}"
+            sess_name = st.text_input("工作階段名稱", value=default_name).strip()
+
+            col_s, col_d = st.columns(2)
+            if col_s.button(
+                "儲存工作階段",
+                type="primary",
+                icon=":material/save:",
+                use_container_width=True,
+            ):
+                try:
+                    saved = save_session(sess_name or default_name, st.session_state)
+                    st.success(f"已儲存工作階段「{saved['name']}」！")
+                except Exception as error:  # noqa: BLE001
+                    st.error(f"儲存失敗：{error}")
+
+            try:
+                snap = snapshot_from_session_state(
+                    st.session_state, sess_name or default_name
+                )
+                snap_bytes = serialize_snapshot_bytes(snap)
+                dl_name = f"{snap['id']}.json"
+                col_d.download_button(
+                    "下載備份檔 (.json)",
+                    data=snap_bytes,
+                    file_name=dl_name,
+                    mime="application/json",
+                    icon=":material/download:",
+                    use_container_width=True,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+            st.caption("🔒 所有工作階段僅儲存於你的本機資料夾，絕不會傳送給 AI 或上傳至雲端。")
+
+    with tab_load:
+        saved_items = list_sessions()
+        if not saved_items:
+            st.caption("目前尚無已儲存的本機工作階段。")
+        else:
+            for item in saved_items:
+                with st.container(border=True):
+                    info_col, act_l, act_r = st.columns(
+                        [3.2, 1.0, 0.9], vertical_alignment="center"
+                    )
+                    out_tag = " · 含 Output" if item.get("has_output") else ""
+                    info_col.markdown(f"**{item['name']}**")
+                    info_col.caption(
+                        f"{item['saved_at']} ｜ {item['file_name']} ｜ "
+                        f"{item['steps_count']} 步驟 · {item['messages_count']} 則對話{out_tag}"
+                    )
+                    if act_l.button(
+                        "載入",
+                        key=f"load_sess_{item['id']}",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        try:
+                            snap = load_session(item["id"])
+                            apply_snapshot_to_session_state(st.session_state, snap)
+                            st.rerun()
+                        except Exception as error:  # noqa: BLE001
+                            st.error(f"載入失敗：{error}")
+                    if act_r.button(
+                        "刪除",
+                        key=f"del_sess_{item['id']}",
+                        use_container_width=True,
+                    ):
+                        delete_session(item["id"])
+                        st.rerun()
+
+        st.divider()
+        uploaded = st.file_uploader(
+            "或從本機匯入工作階段檔（.json）",
+            type=["json"],
+            key="import_session_json_uploader",
+        )
+        if (
+            st.button(
+                "從檔案還原工作階段",
+                disabled=uploaded is None,
+                use_container_width=True,
+            )
+            and uploaded is not None
+        ):
+            try:
+                snap = parse_snapshot_bytes(uploaded.getvalue())
+                apply_snapshot_to_session_state(st.session_state, snap)
+                st.rerun()
+            except Exception as error:  # noqa: BLE001
+                st.error(str(error))
 
 
 @st.dialog("Push 清理程式碼至 GitHub")
@@ -146,12 +268,24 @@ def _render_flowchart_window(has_data: bool) -> None:
     with st.container(border=True):
         panel_closed = not st.session_state.get("ai_panel_open", True)
         if panel_closed:
-            top_l, top_gh, top_ai = st.columns([4.2, 1.4, 0.9], vertical_alignment="center")
+            top_l, top_sess, top_gh, top_ai = st.columns(
+                [3.1, 1.15, 1.4, 0.85], vertical_alignment="center"
+            )
         else:
-            top_l, top_gh = st.columns([4.6, 1.4], vertical_alignment="center")
+            top_l, top_sess, top_gh = st.columns(
+                [3.4, 1.2, 1.4], vertical_alignment="center"
+            )
             top_ai = None
 
         top_l.markdown("**清理流程圖**")
+        with top_sess:
+            if st.button(
+                "工作階段",
+                key="open_session_manager_btn",
+                icon=":material/bookmarks:",
+                use_container_width=True,
+            ):
+                _session_manager_dialog(has_data)
         with top_gh:
             if st.button(
                 "Push 至 GitHub",
