@@ -1,4 +1,4 @@
-"""Minimalist independent right-hand AI chat sidebar with model selector and zero greetings."""
+"""Modern right-hand AI chat room component with @column mention autocomplete."""
 
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ MODEL_LABELS = [item["label"] for item in MODEL_OPTIONS]
 STUDIO_CSS = """
 <style>
 div[data-testid="stMainBlockContainer"] {
-    padding-top: 4.75rem !important;
-    padding-bottom: 1.25rem !important;
+    padding-top: 4.5rem !important;
+    padding-bottom: 1rem !important;
     padding-left: 1.5rem !important;
     padding-right: 1.25rem !important;
     max-width: 100%;
@@ -33,34 +33,725 @@ div[data-testid="stHorizontalBlock"]:has(.st-key-ai_chat_dock) {
 }
 div[data-testid="stColumn"]:has(.st-key-ai_chat_dock) {
     position: sticky;
-    top: 4.75rem;
+    top: 4.5rem;
     align-self: flex-start;
     overflow: visible !important;
 }
 .st-key-ai_chat_dock {
-    background-color: var(--secondary-background-color, #f8fafc);
-    border: 1px solid rgba(148, 163, 184, 0.32);
-    border-radius: 12px;
-    padding: 0.7rem 0.8rem;
-}
-.st-key-ai_chat_messages {
-    height: calc(100vh - 265px) !important;
-    min-height: 260px !important;
-    max-height: 760px !important;
-    overflow-y: auto !important;
-    padding-right: 0.2rem;
+    padding: 0;
 }
 </style>
 """
 
+CHAT_HTML = """
+<div class="chat-shell">
+  <div class="chat-header">
+    <div class="chat-title">
+      <svg class="spark-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/>
+      </svg>
+      <span>AI 助理</span>
+    </div>
+    <div class="header-actions">
+      <button id="btn-clear" class="icon-btn" type="button" title="清除對話">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6"/>
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+          <path d="M10 11v6"/>
+          <path d="M14 11v6"/>
+          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+        </svg>
+      </button>
+      <button id="btn-close" class="icon-btn" type="button" title="收合對話視窗">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div id="chat-feed" class="chat-messages"></div>
+
+  <div class="composer-wrap">
+    <div id="mention-menu" class="mention-menu hidden"></div>
+    <div class="composer-card">
+      <textarea id="chat-input" rows="1" placeholder="輸入指令，輸入 @ 可標記欄位..."></textarea>
+      <div class="composer-bar">
+        <div class="composer-left">
+          <button id="btn-at" class="pill-btn" type="button" title="標記欄位 (@)">@</button>
+          <select id="model-select" class="model-select" aria-label="選擇 AI 模型"></select>
+        </div>
+        <button id="btn-send" class="send-btn" type="button" title="送出 (Enter)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="19" x2="12" y2="5"/>
+            <polyline points="5 12 12 5 19 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+"""
+
+CHAT_CSS = """
+* {
+  box-sizing: border-box;
+}
+:host {
+  display: block;
+  width: 100%;
+  font-family: var(--st-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif);
+}
+.chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 6.2rem);
+  min-height: 460px;
+  max-height: 860px;
+  background: var(--st-background-color, #ffffff);
+  color: var(--st-text-color, #0f172a);
+  border: 1px solid var(--st-border-color, rgba(148, 163, 184, 0.28));
+  border-radius: 16px;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+  overflow: hidden;
+}
+.chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--st-border-color, rgba(148, 163, 184, 0.22));
+  flex-shrink: 0;
+}
+.chat-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.spark-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--st-primary-color, #6366f1);
+}
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--st-text-color, #475569);
+  opacity: 0.7;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+.icon-btn:hover {
+  opacity: 1;
+  background: var(--st-secondary-background-color, rgba(148, 163, 184, 0.14));
+}
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scroll-behavior: smooth;
+}
+.msg-row {
+  display: flex;
+  width: 100%;
+}
+.msg-row.user {
+  justify-content: flex-end;
+}
+.msg-row.assistant {
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: 9px;
+}
+.bot-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--st-primary-color, #6366f1) 14%, transparent);
+  color: var(--st-primary-color, #6366f1);
+}
+.bot-avatar svg {
+  width: 13px;
+  height: 13px;
+}
+.msg-bubble {
+  font-size: 13.75px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.msg-row.user .msg-bubble {
+  max-width: 86%;
+  padding: 9px 13px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--st-secondary-background-color, #f1f5f9);
+  border: 1px solid var(--st-border-color, rgba(148, 163, 184, 0.2));
+}
+.msg-row.assistant .msg-bubble {
+  max-width: calc(100% - 34px);
+  padding: 2px 2px;
+}
+.mention-chip {
+  display: inline-block;
+  padding: 0px 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--st-primary-color, #6366f1) 15%, transparent);
+  color: var(--st-primary-color, #4f46e5);
+}
+.inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.25px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--st-secondary-background-color, rgba(148, 163, 184, 0.16));
+}
+.composer-wrap {
+  position: relative;
+  padding: 8px 12px 12px 12px;
+  flex-shrink: 0;
+}
+.mention-menu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% - 2px);
+  z-index: 40;
+  max-height: 224px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--st-background-color, #ffffff);
+  border: 1px solid var(--st-border-color, rgba(148, 163, 184, 0.35));
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+}
+.mention-menu.hidden {
+  display: none;
+}
+.mention-header {
+  font-size: 11px;
+  opacity: 0.6;
+  padding: 3px 8px 5px 8px;
+}
+.mention-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.mention-item:hover,
+.mention-item.active {
+  background: color-mix(in srgb, var(--st-primary-color, #6366f1) 13%, transparent);
+}
+.mention-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mention-name mark {
+  background: transparent;
+  color: var(--st-primary-color, #4f46e5);
+  font-weight: 700;
+}
+.mention-role {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--st-secondary-background-color, rgba(148, 163, 184, 0.16));
+  opacity: 0.8;
+}
+.mention-empty {
+  font-size: 12.5px;
+  opacity: 0.6;
+  padding: 8px 10px;
+}
+.composer-card {
+  background: var(--st-secondary-background-color, #f8fafc);
+  border: 1px solid var(--st-border-color, rgba(148, 163, 184, 0.32));
+  border-radius: 16px;
+  padding: 10px 10px 8px 12px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.composer-card:focus-within {
+  border-color: var(--st-primary-color, #6366f1);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-primary-color, #6366f1) 16%, transparent);
+}
+#chat-input {
+  width: 100%;
+  min-height: 24px;
+  max-height: 120px;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--st-text-color, #0f172a);
+  font: inherit;
+  font-size: 13.75px;
+  line-height: 1.5;
+  padding: 0;
+  margin: 0 0 8px 0;
+  overflow-y: auto;
+}
+#chat-input::placeholder {
+  color: var(--st-text-color, #64748b);
+  opacity: 0.5;
+}
+#chat-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.composer-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.pill-btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 1px solid var(--st-border-color, rgba(148, 163, 184, 0.3));
+  background: transparent;
+  color: var(--st-text-color, #334155);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.8;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+.pill-btn:hover:not(:disabled) {
+  opacity: 1;
+  background: color-mix(in srgb, var(--st-text-color, #0f172a) 7%, transparent);
+}
+.pill-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.model-select {
+  height: 26px;
+  max-width: 195px;
+  border: none;
+  outline: none;
+  border-radius: 8px;
+  padding: 0 6px;
+  background: transparent;
+  color: var(--st-text-color, #334155);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.85;
+}
+.model-select:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--st-text-color, #0f172a) 6%, transparent);
+}
+.model-select option {
+  background: var(--st-background-color, #ffffff);
+  color: var(--st-text-color, #0f172a);
+}
+.send-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--st-primary-color, #6366f1);
+  color: #ffffff;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, transform 0.1s ease;
+}
+.send-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.send-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.send-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+.send-btn svg {
+  width: 15px;
+  height: 15px;
+}
+"""
+
+CHAT_JS = """
+const MENTION_REGEX = /(?:^|[\\s\\u4e00-\\u9fff\\u3000-\\u303f，。！？、：；（）()「」【】])@([a-zA-Z0-9_\\u4e00-\\u9fff-]*)$/;
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatMessageHtml(text, colSet) {
+  let html = escapeHtml(text);
+  html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+  html = html.replace(/@([a-zA-Z0-9_\\u4e00-\\u9fff-]+)/g, (full, name) => {
+    if (colSet.size === 0 || colSet.has(name.toLowerCase())) {
+      return '<span class="mention-chip">@' + name + '</span>';
+    }
+    return full;
+  });
+  return html;
+}
+
+function highlightMatch(name, query) {
+  const safe = escapeHtml(name);
+  if (!query) return safe;
+  const idx = name.toLowerCase().indexOf(query.toLowerCase());
+  if (idx < 0) return safe;
+  return (
+    escapeHtml(name.slice(0, idx)) +
+    "<mark>" +
+    escapeHtml(name.slice(idx, idx + query.length)) +
+    "</mark>" +
+    escapeHtml(name.slice(idx + query.length))
+  );
+}
+
+export default function(component) {
+  const { data, parentElement, setTriggerValue } = component;
+  const payload = data || {};
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const columns = Array.isArray(payload.columns) ? payload.columns : [];
+  const models = Array.isArray(payload.models) ? payload.models : [];
+  const selectedModel = payload.selected_model || (models[0] || "");
+  const hasData = Boolean(payload.has_data);
+  const lastNonce = payload.last_nonce || 0;
+
+  const feed = parentElement.querySelector("#chat-feed");
+  const input = parentElement.querySelector("#chat-input");
+  const menu = parentElement.querySelector("#mention-menu");
+  const modelSelect = parentElement.querySelector("#model-select");
+  const btnSend = parentElement.querySelector("#btn-send");
+  const btnAt = parentElement.querySelector("#btn-at");
+  const btnClear = parentElement.querySelector("#btn-clear");
+  const btnClose = parentElement.querySelector("#btn-close");
+
+  if (!feed || !input || !menu || !modelSelect || !btnSend) {
+    return;
+  }
+
+  const colSet = new Set(columns.map((c) => String(c.name || "").toLowerCase()));
+
+  // Populate model dropdown
+  modelSelect.innerHTML = "";
+  models.forEach((label) => {
+    const opt = document.createElement("option");
+    opt.value = label;
+    opt.textContent = label;
+    if (label === selectedModel) opt.selected = true;
+    modelSelect.appendChild(opt);
+  });
+
+  // Render messages (empty when chat_history is empty)
+  feed.innerHTML = "";
+  messages.forEach((msg) => {
+    const role = msg.role === "user" ? "user" : "assistant";
+    const row = document.createElement("div");
+    row.className = "msg-row " + role;
+    if (role === "assistant") {
+      const av = document.createElement("div");
+      av.className = "bot-avatar";
+      av.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>';
+      row.appendChild(av);
+    }
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+    bubble.innerHTML = formatMessageHtml(msg.content || "", colSet);
+    row.appendChild(bubble);
+    feed.appendChild(row);
+  });
+  feed.scrollTop = feed.scrollHeight;
+
+  // Reset input only when a sent message was just processed
+  const prevProcessed = Number(input.dataset.lastNonce || "0");
+  if (lastNonce && lastNonce !== prevProcessed) {
+    input.value = "";
+    input.dataset.lastNonce = String(lastNonce);
+  }
+
+  input.disabled = !hasData;
+  btnAt.disabled = !hasData || columns.length === 0;
+  input.placeholder = hasData
+    ? "輸入指令，輸入 @ 可標記欄位..."
+    : "請先至「資料檢視」匯入資料...";
+
+  let mentionState = { open: false, atStart: -1, query: "", filtered: [], activeIdx: 0 };
+
+  function autoResize() {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 120) + "px";
+  }
+
+  function updateSendState() {
+    btnSend.disabled = !hasData || !input.value.trim();
+  }
+
+  function hideMention() {
+    mentionState.open = false;
+    menu.classList.add("hidden");
+  }
+
+  function insertMention(col) {
+    if (!col) return;
+    const pos = input.selectionStart || 0;
+    const start = mentionState.atStart >= 0 ? mentionState.atStart : pos;
+    const before = input.value.slice(0, start);
+    const after = input.value.slice(pos);
+    const inserted = "@" + col.name + " ";
+    input.value = before + inserted + after;
+    const nextPos = start + inserted.length;
+    input.setSelectionRange(nextPos, nextPos);
+    input.focus();
+    hideMention();
+    autoResize();
+    updateSendState();
+  }
+
+  function renderMentionMenu() {
+    if (!mentionState.open) {
+      menu.classList.add("hidden");
+      return;
+    }
+    menu.classList.remove("hidden");
+    menu.innerHTML = "";
+
+    const hdr = document.createElement("div");
+    hdr.className = "mention-header";
+    hdr.textContent = "選擇變數欄位（↑↓ 移動 · Enter 插入）";
+    menu.appendChild(hdr);
+
+    if (mentionState.filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "mention-empty";
+      empty.textContent = columns.length === 0 ? "尚未載入欄位" : "無符合的變數名稱";
+      menu.appendChild(empty);
+      return;
+    }
+
+    mentionState.filtered.forEach((col, idx) => {
+      const item = document.createElement("div");
+      item.className = "mention-item" + (idx === mentionState.activeIdx ? " active" : "");
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "mention-name";
+      nameSpan.innerHTML = "@" + highlightMatch(col.name, mentionState.query);
+      const roleSpan = document.createElement("span");
+      roleSpan.className = "mention-role";
+      roleSpan.textContent = col.role === "numeric" ? "數值" : "文字";
+      item.appendChild(nameSpan);
+      item.appendChild(roleSpan);
+
+      item.onmousedown = (e) => {
+        e.preventDefault();
+        insertMention(col);
+      };
+      menu.appendChild(item);
+      if (idx === mentionState.activeIdx) {
+        item.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
+  function refreshMention() {
+    if (!hasData) {
+      hideMention();
+      return;
+    }
+    const pos = input.selectionStart || 0;
+    const before = input.value.slice(0, pos);
+    const match = before.match(MENTION_REGEX);
+    if (!match) {
+      hideMention();
+      return;
+    }
+    const query = match[1] || "";
+    const qLower = query.toLowerCase();
+    const atStart = pos - query.length - 1;
+    const matched = columns
+      .filter((c) => !qLower || String(c.name).toLowerCase().includes(qLower))
+      .sort((a, b) => {
+        const aStarts = String(a.name).toLowerCase().startsWith(qLower) ? 0 : 1;
+        const bStarts = String(b.name).toLowerCase().startsWith(qLower) ? 0 : 1;
+        return aStarts - bStarts;
+      });
+    mentionState = {
+      open: true,
+      atStart,
+      query,
+      filtered: matched,
+      activeIdx: 0,
+    };
+    renderMentionMenu();
+  }
+
+  function submitMessage() {
+    const text = input.value.trim();
+    if (!hasData || !text) return;
+    hideMention();
+    const nonce = Date.now();
+    input.value = "";
+    input.dataset.lastNonce = String(nonce);
+    autoResize();
+    updateSendState();
+    setTriggerValue("action", {
+      type: "send",
+      text,
+      model_label: modelSelect.value,
+      nonce,
+    });
+  }
+
+  input.oninput = () => {
+    autoResize();
+    updateSendState();
+    refreshMention();
+  };
+
+  input.onclick = () => {
+    refreshMention();
+  };
+
+  input.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (mentionState.open && mentionState.filtered.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        mentionState.activeIdx = (mentionState.activeIdx + 1) % mentionState.filtered.length;
+        renderMentionMenu();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        mentionState.activeIdx =
+          (mentionState.activeIdx - 1 + mentionState.filtered.length) % mentionState.filtered.length;
+        renderMentionMenu();
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        insertMention(mentionState.filtered[mentionState.activeIdx]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        hideMention();
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitMessage();
+    }
+  };
+
+  btnSend.onclick = () => submitMessage();
+
+  btnAt.onclick = () => {
+    if (!hasData || columns.length === 0) return;
+    const pos = input.selectionStart || input.value.length;
+    const before = input.value.slice(0, pos);
+    const after = input.value.slice(pos);
+    const needSpace = before.length > 0 && /[a-zA-Z0-9_]$/.test(before);
+    const prefix = needSpace ? " @" : "@";
+    input.value = before + prefix + after;
+    const nextPos = pos + prefix.length;
+    input.setSelectionRange(nextPos, nextPos);
+    input.focus();
+    autoResize();
+    updateSendState();
+    refreshMention();
+  };
+
+  modelSelect.onchange = () => {
+    setTriggerValue("action", {
+      type: "model",
+      model_label: modelSelect.value,
+      nonce: Date.now(),
+    });
+  };
+
+  btnClear.onclick = () => {
+    setTriggerValue("action", { type: "clear", nonce: Date.now() });
+  };
+
+  btnClose.onclick = () => {
+    setTriggerValue("action", { type: "close", nonce: Date.now() });
+  };
+
+  autoResize();
+  updateSendState();
+}
+"""
+
+_CHAT_COMPONENT = st.components.v2.component(
+    "blind_ai_chat_room",
+    html=CHAT_HTML,
+    css=CHAT_CSS,
+    js=CHAT_JS,
+    isolate_styles=True,
+)
+
 
 def inject_studio_css() -> None:
-    """Inject layout CSS so the right AI chat dock remains sticky and independently scrollable."""
+    """Inject layout CSS so the right AI chat dock remains sticky and properly padded."""
     st.markdown(STUDIO_CSS, unsafe_allow_html=True)
 
 
 def studio_columns() -> tuple[Any, Any | None]:
-    """Initialize state and split page into minimalist main canvas + right AI chat sidebar."""
+    """Initialize state and split page into minimalist main canvas + right AI chat room."""
     inject_studio_css()
     st.session_state.setdefault("ai_panel_open", True)
     st.session_state.setdefault("selected_model_label", MODEL_LABELS[0])
@@ -69,9 +760,10 @@ def studio_columns() -> tuple[Any, Any | None]:
     st.session_state.setdefault("chat_history", [])
     st.session_state.setdefault("last_ai_context", None)
     st.session_state.setdefault("last_output", None)
+    st.session_state.setdefault("last_chat_nonce", 0)
 
     if st.session_state["ai_panel_open"]:
-        return st.columns([1.9, 1.0], gap="medium")
+        return st.columns([1.85, 1.0], gap="medium")
     return st.container(), None
 
 
@@ -150,47 +842,62 @@ def handle_ai_prompt(user_prompt: str) -> None:
 
 
 def render_blind_ai_panel(chat_col: Any, *, has_data: bool) -> None:
-    """Render minimalist right-hand AI chat dock (no greetings, no quick-command buttons)."""
+    """Mount the modern AI chat room with @mention autocomplete inside chat_col."""
+    result = st.session_state.get("result") or {}
+    metadata = result.get("metadata") or {}
+    columns = [
+        {"name": str(col.get("name", "")), "role": str(col.get("role", "categorical"))}
+        for col in (metadata.get("columns") or [])
+        if col.get("name")
+    ]
+    payload = {
+        "messages": list(st.session_state.get("chat_history") or []),
+        "columns": columns,
+        "models": MODEL_LABELS,
+        "selected_model": st.session_state.get("selected_model_label", MODEL_LABELS[0]),
+        "has_data": has_data,
+        "last_nonce": st.session_state.get("last_chat_nonce", 0),
+    }
+
     with chat_col:
         with st.container(key="ai_chat_dock", border=False):
-            hdr_left, hdr_right = st.columns([3.2, 1.3], vertical_alignment="center")
-            with hdr_left:
-                st.selectbox(
-                    "AI 模型",
-                    MODEL_LABELS,
-                    key="selected_model_label",
-                    label_visibility="collapsed",
-                )
-            with hdr_right:
-                with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
-                    if st.button("🗑️", key="clear_ai_chat_btn", help="清除對話"):
-                        st.session_state["chat_history"] = []
-                        st.rerun()
-                    if st.button("✕", key="close_ai_chat_btn", help="收合對話視窗"):
-                        st.session_state["ai_panel_open"] = False
-                        st.rerun()
-
-            history = st.session_state.get("chat_history") or []
-            with st.container(
-                height=490,
-                border=False,
-                key="ai_chat_messages",
-                autoscroll=True,
-            ):
-                for msg in history:
-                    with st.chat_message(msg["role"]):
-                        st.markdown(msg["content"])
-
-            placeholder = (
-                "輸入流程圖或資料指令..."
-                if has_data
-                else "請先至「資料檢視」匯入資料..."
+            comp_res = _CHAT_COMPONENT(
+                key="blind_ai_chat_room_widget",
+                data=payload,
+                on_action_change=lambda: None,
             )
-            user_msg = st.chat_input(
-                placeholder,
-                key="blind_ai_chat_input",
-                disabled=not has_data,
-            )
-            if user_msg:
-                handle_ai_prompt(user_msg)
-                st.rerun()
+
+    action = getattr(comp_res, "action", None) if comp_res is not None else None
+    if not isinstance(action, dict):
+        return
+
+    nonce = action.get("nonce")
+    if nonce is None or nonce == st.session_state.get("last_chat_nonce"):
+        return
+    st.session_state["last_chat_nonce"] = nonce
+
+    act_type = action.get("type")
+    if act_type == "model":
+        chosen = action.get("model_label")
+        if chosen in MODEL_BY_LABEL:
+            st.session_state["selected_model_label"] = chosen
+        return
+
+    if act_type == "clear":
+        st.session_state["chat_history"] = []
+        st.rerun()
+        return
+
+    if act_type == "close":
+        st.session_state["ai_panel_open"] = False
+        st.rerun()
+        return
+
+    if act_type == "send" and has_data:
+        chosen = action.get("model_label")
+        if chosen in MODEL_BY_LABEL:
+            st.session_state["selected_model_label"] = chosen
+        text = str(action.get("text") or "").strip()
+        if text:
+            handle_ai_prompt(text)
+            st.rerun()

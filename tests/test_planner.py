@@ -96,6 +96,14 @@ def test_plan_offline_incremental_chinese_and_english():
     assert cmd_na is not None
     assert "department" in cmd_na["code"] and ".isna().sum()" in cmd_na["code"]
 
+    ctx_summary_mention = build_blind_ai_context(
+        SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "summary一下@department 這個變數"
+    )
+    _, pipe_same4, cmd_sum = plan_offline(ctx_summary_mention)
+    assert pipe_same4 == pipe3
+    assert cmd_sum is not None
+    assert "'department'" in cmd_sum["code"] and "value_counts" in cmd_sum["code"]
+
     ctx4 = build_blind_ai_context(SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "清空")
     _, pipe4, cmd4 = plan_offline(ctx4)
     assert pipe4 == []

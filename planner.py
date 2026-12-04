@@ -213,8 +213,33 @@ def plan_with_bridge(
     return True, str(body.get("reply", "已更新流程或資料指令。")), pipeline, command
 
 
+def _extract_mentioned_columns(
+    text: str, schema: dict[str, Any]
+) -> list[dict[str, str]]:
+    """Extract schema columns explicitly tagged with @column_name."""
+    by_lower = {
+        str(col.get("name", "")).lower(): {
+            "name": str(col.get("name", "")),
+            "role": str(col.get("role", "categorical")),
+        }
+        for col in (schema.get("columns") or [])
+        if col.get("name")
+    }
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for token in re.findall(r"@([a-zA-Z0-9_\u4e00-\u9fff-]+)", text):
+        spec = by_lower.get(token.lower())
+        if spec and spec["name"] not in seen:
+            seen.add(spec["name"])
+            found.append(spec)
+    return found
+
+
 def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
-    """Detect a numeric column name explicitly mentioned in the user message."""
+    """Detect a numeric column name explicitly mentioned (prioritizing @mentions)."""
+    for col in _extract_mentioned_columns(text, schema):
+        if col["role"] == "numeric":
+            return col["name"]
     lowered = text.lower()
     for col in schema.get("columns") or []:
         if col.get("role") == "numeric":
@@ -225,7 +250,10 @@ def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
 
 
 def _find_any_column(text: str, schema: dict[str, Any]) -> str | None:
-    """Detect any column name mentioned in the user message."""
+    """Detect any column name mentioned in the user message (prioritizing @mentions)."""
+    mentions = _extract_mentioned_columns(text, schema)
+    if mentions:
+        return mentions[0]["name"]
     lowered = text.lower()
     for col in schema.get("columns") or []:
         name = str(col.get("name", ""))
@@ -236,6 +264,9 @@ def _find_any_column(text: str, schema: dict[str, Any]) -> str | None:
 
 def _find_categorical_column(text: str, schema: dict[str, Any]) -> str | None:
     """Detect a categorical column name mentioned in the user message."""
+    for col in _extract_mentioned_columns(text, schema):
+        if col["role"] != "numeric":
+            return col["name"]
     lowered = text.lower()
     for col in schema.get("columns") or []:
         if col.get("role") != "numeric":
@@ -465,6 +496,47 @@ def _plan_data_command(
         )
 
     if any(k in lower for k in ["統計", "摘要", "describe", "summary"]):
+        any_col = _find_any_column(message, schema)
+        if any_col:
+            col_role = next(
+                (
+                    str(c.get("role", "categorical"))
+                    for c in (schema.get("columns") or [])
+                    if str(c.get("name")) == any_col
+                ),
+                "categorical",
+            )
+            if col_role == "numeric":
+                code = (
+                    f"s = df[{any_col!r}]\n"
+                    "desc = s.describe()\n"
+                    f"na_cnt = int(s.isna().sum())\n"
+                    "rows = [{'metric': 'count', 'value': int(s.count())}, {'metric': 'NA', 'value': na_cnt}]\n"
+                    "for k in ['mean', 'std', 'min', '25%', '50%', '75%', 'max']:\n"
+                    "    v = desc.get(k)\n"
+                    "    rows.append({'metric': k, 'value': None if pd.isna(v) else round(float(v), 4)})\n"
+                    "result = pd.DataFrame(rows)"
+                )
+            else:
+                code = (
+                    f"s = df[{any_col!r}]\n"
+                    "total = int(len(s))\n"
+                    "non_null = int(s.notna().sum())\n"
+                    "na_cnt = int(s.isna().sum())\n"
+                    "n_unique = int(s.nunique(dropna=True))\n"
+                    "vc = s.value_counts(dropna=False)\n"
+                    "top_val = vc.index[0] if len(vc) else None\n"
+                    "top_cnt = int(vc.iloc[0]) if len(vc) else 0\n"
+                    f"print(f'{any_col}｜總筆數: {{total}}｜非空: {{non_null}}｜NA: {{na_cnt}}｜不重複: {{n_unique}}｜最常見: {{top_val}} ({{top_cnt}})')\n"
+                    "vc_df = vc.reset_index()\n"
+                    f"vc_df.columns = [{any_col!r}, 'count']\n"
+                    "vc_df['ratio(%)'] = (vc_df['count'] / max(total, 1) * 100).round(2)\n"
+                    "result = vc_df"
+                )
+            return (
+                f"已於隔離容器產生 `{any_col}` 的欄位摘要（結果顯示於左側 Output 視窗）。",
+                {"label": f"{any_col} 摘要統計", "code": code},
+            )
         return (
             "已於隔離容器執行資料摘要統計（結果僅呈現於左側 Output 視窗）。",
             {
