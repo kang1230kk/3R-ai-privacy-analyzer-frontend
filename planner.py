@@ -10,24 +10,24 @@ import requests
 DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
     {
         "op": "trim_whitespace",
-        "label": "Trim Whitespace",
-        "description": "Strip leading/trailing spaces in text columns.",
+        "label": "清除前後空白",
+        "description": "移除文字欄位開頭與結尾的空白字元。",
         "params": [],
     },
     {
         "op": "drop_duplicates",
-        "label": "Drop Duplicates",
-        "description": "Remove exact duplicate rows.",
+        "label": "去除重複列",
+        "description": "移除完全重複的資料列。",
         "params": [],
     },
     {
         "op": "drop_missing_rows",
-        "label": "Missing-Ratio Filter",
-        "description": "Drop rows exceeding max missing column fraction.",
+        "label": "缺失比例過濾",
+        "description": "移除欄位缺失比例超過上限的資料列。",
         "params": [
             {
                 "name": "max_missing_ratio",
-                "label": "Max missing ratio",
+                "label": "最大允許缺失比例",
                 "type": "slider",
                 "min": 0.0,
                 "max": 1.0,
@@ -38,12 +38,12 @@ DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
     },
     {
         "op": "drop_negative",
-        "label": "Drop Negative Values",
-        "description": "Remove rows where numeric target < 0 (preserves nulls).",
+        "label": "移除負數",
+        "description": "移除指定數值欄位小於 0 的資料列（保留空值）。",
         "params": [
             {
                 "name": "target",
-                "label": "Target column",
+                "label": "目標欄位",
                 "type": "text",
                 "default": None,
             }
@@ -51,12 +51,12 @@ DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
     },
     {
         "op": "filter_outliers_iqr",
-        "label": "IQR Outlier Filter",
-        "description": "Keep non-null target values within [Q1 - k*IQR, Q3 + k*IQR].",
+        "label": "IQR 離群值過濾",
+        "description": "保留非空目標欄位數值位於 [Q1 - k*IQR, Q3 + k*IQR] 區間內的資料列。",
         "params": [
             {
                 "name": "iqr_multiplier",
-                "label": "IQR multiplier",
+                "label": "IQR 倍數 (k)",
                 "type": "slider",
                 "min": 0.5,
                 "max": 5.0,
@@ -65,7 +65,7 @@ DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
             },
             {
                 "name": "target",
-                "label": "Target column",
+                "label": "目標欄位",
                 "type": "text",
                 "default": None,
             },
@@ -73,24 +73,24 @@ DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
     },
     {
         "op": "filter_range",
-        "label": "Numeric Range Filter",
-        "description": "Keep non-null target values within [min_value, max_value].",
+        "label": "數值範圍過濾",
+        "description": "保留非空目標欄位數值位於 [min_value, max_value] 區間內的資料列。",
         "params": [
             {
                 "name": "min_value",
-                "label": "Min value",
+                "label": "最小值",
                 "type": "number",
                 "default": None,
             },
             {
                 "name": "max_value",
-                "label": "Max value",
+                "label": "最大值",
                 "type": "number",
                 "default": None,
             },
             {
                 "name": "target",
-                "label": "Target column",
+                "label": "目標欄位",
                 "type": "text",
                 "default": None,
             },
@@ -139,7 +139,7 @@ def validate_planned_pipeline(
     sanitized: list[dict[str, Any]] = []
     for step in pipeline:
         if not isinstance(step, dict) or step.get("op") not in allowed_ops:
-            raise ValueError(f"Disallowed or invalid AI pipeline step: {step!r}")
+            raise ValueError(f"Disallowed or invalid AI pipeline step（不允許或無效的 AI 步驟）：{step!r}")
         sanitized.append(dict(step))
     return sanitized
 
@@ -154,28 +154,28 @@ def plan_with_bridge(
     except requests.ConnectionError:
         return (
             False,
-            f"Could not reach Host AI Bridge at {address}. "
-            "Run `python ai_bridge.py` on host or switch to Built-in Blind Planner.",
+            f"無法連線至本機 AI Bridge（{address}）。"
+            "請在本機執行 `python ai_bridge.py`，或切換為「內建盲測規劃器」。",
             None,
         )
     except requests.Timeout:
-        return False, f"Host AI Bridge at {address} timed out.", None
+        return False, f"連線至本機 AI Bridge（{address}）逾時。", None
 
     try:
         body = response.json()
     except requests.exceptions.JSONDecodeError:
-        return False, f"Host AI Bridge returned non-JSON HTTP {response.status_code}.", None
+        return False, f"本機 AI Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。", None
 
     if not response.ok:
         detail = body.get("detail", body) if isinstance(body, dict) else body
-        return False, f"Host AI Bridge error (HTTP {response.status_code}): {detail}", None
+        return False, f"本機 AI Bridge 發生錯誤（HTTP {response.status_code}）：{detail}", None
 
     allowed_ops = {item["op"] for item in blind_context.get("allowed_steps", [])}
     try:
         pipeline = validate_planned_pipeline(body.get("pipeline", []), allowed_ops)
     except ValueError as error:
         return False, str(error), None
-    return True, str(body.get("reply", "Updated cleaning pipeline.")), pipeline
+    return True, str(body.get("reply", "已更新資料清理流程。")), pipeline
 
 
 def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
@@ -212,7 +212,7 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
     numbers = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", message)]
 
     if any(k in lower for k in ["清空", "重置", "歸零", "空白流程", "clear", "reset"]):
-        return "Cleared all cleaning steps back to an empty pipeline.", []
+        return "已清空所有清理步驟，流程圖恢復為空白狀態。", []
 
     if any(k in lower for k in ["標準", "全部", "一鍵", "full", "standard"]):
         full_steps: list[dict[str, Any]] = [
@@ -227,8 +227,8 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
             },
         ]
         return (
-            "Built a standard 5-step blind cleaning pipeline "
-            "(trim whitespace -> deduplicate -> missing filter -> drop negative -> IQR outliers).",
+            "已建立標準 5 步驟盲測清理流程"
+            "（清除前後空白 → 去除重複列 → 缺失比例過濾 → 移除負數 → IQR 離群值過濾）。",
             full_steps,
         )
 
@@ -251,14 +251,14 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
         for op, kws in remove_map.items():
             if any(kw in lower for kw in kws):
                 new_pipe = [s for s in pipeline if s.get("op") != op]
-                return f"Removed step `{op}` from the pipeline.", new_pipe
+                return f"已從流程中移除步驟 `{op}`。", new_pipe
         if numbers and 1 <= int(numbers[0]) <= len(pipeline):
             idx = int(numbers[0]) - 1
             removed = pipeline.pop(idx)
-            return f"Removed step #{idx + 1} (`{removed.get('op')}`).", pipeline
+            return f"已移除第 {idx + 1} 步驟（`{removed.get('op')}`）。", pipeline
         if pipeline:
             removed = pipeline.pop()
-            return f"Removed the last step (`{removed.get('op')}`).", pipeline
+            return f"已移除最後一個步驟（`{removed.get('op')}`）。", pipeline
 
     added: list[str] = []
     if any(k in lower for k in ["空白", "前後空白", "trim", "whitespace"]):
@@ -308,13 +308,13 @@ def plan_offline(blind_context: dict[str, Any]) -> tuple[str, list[dict[str, Any
 
     if added:
         return (
-            "Blind AI updated the pipeline with: " + ", ".join(added) + ".",
+            "盲測 AI 已更新清理流程，包含：" + "、".join(added) + "。",
             pipeline,
         )
 
     return (
-        "I cannot see your raw CSV, only the column schema. Ask me to add or edit "
-        "allowlisted steps such as: trim whitespace, drop duplicates, missing filter (e.g. 0.5), "
-        "drop negative, IQR outlier filter (e.g. 1.5), numeric range filter, or 'standard pipeline'.",
+        "我無法看見您的原始 CSV 資料，僅能看到欄位結構（Schema）。請告訴我要新增或調整的允許步驟，"
+        "例如：清除前後空白、去除重複列、缺失比例過濾（如 0.5）、移除負數、"
+        "IQR 離群值過濾（如 1.5）、數值範圍過濾，或輸入「建立標準清理流程」。",
         pipeline,
     )

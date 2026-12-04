@@ -2,19 +2,19 @@
 
 import streamlit as st
 
-st.set_page_config(page_title="Blind Data Cleaning Studio", layout="wide")
+st.set_page_config(page_title="盲測資料清理工作室", layout="wide")
 st.navigation(
     [
         st.Page(
             "views/import_page.py",
-            title="Import",
+            title="匯入資料",
             icon=":material/upload_file:",
             url_path="import",
             default=True,
         ),
         st.Page(
             "views/results.py",
-            title="Cleaning Flowchart",
+            title="清理流程圖",
             icon=":material/account_tree:",
             url_path="results",
         ),

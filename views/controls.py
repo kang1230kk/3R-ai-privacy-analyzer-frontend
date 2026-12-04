@@ -29,13 +29,13 @@ def render_pipeline_editors(
 
         with st.container(border=True):
             header_col, btn_col = st.columns([5, 1])
-            header_col.markdown(f"**Step {idx + 1}: {label}** (`{op}`)")
-            if btn_col.button("Remove", key=f"rm_{idx}_{op}"):
+            header_col.markdown(f"**步驟 {idx + 1}：{label}** (`{op}`)")
+            if btn_col.button("移除", key=f"rm_{idx}_{op}"):
                 remove_idx = idx
 
             param_specs = spec.get("params") or []
             if not param_specs:
-                st.caption(spec.get("description", "No tunable numeric parameters."))
+                st.caption(spec.get("description", "無可調整的數值參數。"))
             else:
                 cols = st.columns(len(param_specs))
                 for col_ui, pspec in zip(cols, param_specs):
@@ -62,7 +62,7 @@ def render_pipeline_editors(
                         raw = col_ui.text_input(
                             plabel,
                             value="" if cur is None else str(cur),
-                            placeholder="Blank = unused",
+                            placeholder="留白 = 不限制",
                             key=wkey,
                         ).strip()
                         if not raw:
@@ -71,17 +71,17 @@ def render_pipeline_editors(
                             try:
                                 step_copy[pname] = float(raw)
                             except ValueError:
-                                col_ui.error(f"{plabel} must be numeric.")
+                                col_ui.error(f"{plabel} 必須為數字。")
                                 valid = False
                     elif pname == "target" and numeric_cols:
-                        options = ["(default: last numeric)"] + numeric_cols
+                        options = ["（預設：最後一個數值欄位）"] + numeric_cols
                         default_idx = (
                             options.index(cur) if cur in numeric_cols else 0
                         )
                         chosen = col_ui.selectbox(
                             plabel, options, index=default_idx, key=wkey
                         )
-                        if chosen == "(default: last numeric)":
+                        if chosen == "（預設：最後一個數值欄位）":
                             step_copy.pop("target", None)
                         else:
                             step_copy["target"] = chosen

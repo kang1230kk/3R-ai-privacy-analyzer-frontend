@@ -122,6 +122,27 @@ def before_after_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+_STEP_TITLE_ZH: dict[str, str] = {
+    "Raw Input": "原始資料輸入",
+    "Trim Whitespace": "清除前後空白",
+    "Deduplication": "去除重複列",
+    "Drop Duplicates": "去除重複列",
+    "Missing-Ratio Filter": "缺失比例過濾",
+    "Drop Negative Values": "移除負數",
+    "IQR Outlier Filter": "IQR 離群值過濾",
+    "Numeric Range Filter": "數值範圍過濾",
+}
+
+
+def localize_step_name(name: str) -> str:
+    """Translate known backend English step titles to Traditional Chinese."""
+    text = str(name)
+    for en, zh in _STEP_TITLE_ZH.items():
+        if en in text:
+            text = text.replace(en, zh)
+    return text
+
+
 def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
     """Render a self-contained SVG flowchart showing row counts at every cleaning step."""
     if not steps:
@@ -164,13 +185,13 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
         else:
             fill, stroke, title_color = "#fffbeb", "#f59e0b", "#92400e"
 
-        name = html.escape(str(step.get("step", f"Step {idx + 1}")))
+        name = html.escape(localize_step_name(str(step.get("step", f"步驟 {idx + 1}"))))
         param = html.escape(str(step.get("parameter", "")))
         before = int(step.get("rows_before", 0))
         removed = int(step.get("rows_removed", 0))
         after = int(step.get("rows_after", 0))
 
-        badge = f"Rows: {after}" if idx == 0 else f"In: {before} | Removed: -{removed} | Out: {after}"
+        badge = f"筆數：{after}" if idx == 0 else f"輸入：{before} | 移除：-{removed} | 輸出：{after}"
         badge_escaped = html.escape(badge)
 
         elements.append(
@@ -183,7 +204,7 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
         )
         elements.append(
             f'<text x="{pad_x + 16}" y="{y + 49}" font-size="12" fill="#334155">'
-            f"Param: {param}</text>"
+            f"參數：{param}</text>"
         )
         elements.append(
             f'<text x="{pad_x + box_w - 16}" y="{y + 26}" font-size="13" '
@@ -207,11 +228,11 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
         )
         elements.append(
             f'<text x="{pad_x + box_w // 2}" y="{y2 + 33}" font-size="15" font-weight="700" '
-            'text-anchor="middle" fill="#475569">Empty Pipeline (0 cleaning steps yet)</text>'
+            'text-anchor="middle" fill="#475569">尚未建立清理流程（目前 0 個步驟）</text>'
         )
         elements.append(
             f'<text x="{pad_x + box_w // 2}" y="{y2 + 54}" font-size="12" '
-            'text-anchor="middle" fill="#64748b">Use the Blind AI in the left sidebar to add steps one by one</text>'
+            'text-anchor="middle" fill="#64748b">請在左側「盲測 AI 助理」逐步新增清理步驟</text>'
         )
 
     elements.append("</svg>")
