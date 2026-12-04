@@ -1,6 +1,10 @@
 # 3R AI Privacy Analyzer (Frontend)
 
-Streamlit web interface for uploading CSV files to the `ai_privacy_analyzer` FastAPI backend and inspecting privacy-isolated results, tables, charts, and an AI-safe handoff prompt.
+Interactive Streamlit dashboard for **blind data cleaning**:
+
+- Reads parameter definitions dynamically from the backend's `GET /schema` endpoint and renders sliders, checkboxes, and numeric bounds automatically.
+- Uploads any valid CSV to `POST /predict`, renders a live **SVG Flowchart** of every cleaning step, lets the human inspect **per-step outputs** (`step_summary`), and compares before/after statistics in tables and charts.
+- Keeps raw CSV data and cleaning outputs physically isolated from external AI.
 
 ## Group Members
 
@@ -20,5 +24,5 @@ The backend URL is read from the `BACKEND_URL` environment variable (defaulting 
 ```bash
 pip install -r requirements-test.txt
 pytest
-docker build -t 3r-ai-privacy-analyzer-frontend .
+docker build -t 3r-ai-privacy-analyzer-frontend:v2.0.0 .
 ```

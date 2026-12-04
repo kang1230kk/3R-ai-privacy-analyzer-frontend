@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-st.set_page_config(page_title="AI Privacy Analyzer", layout="wide")
+st.set_page_config(page_title="Blind Data Cleaning Studio", layout="wide")
 st.navigation(
     [
         st.Page(
@@ -14,8 +14,8 @@ st.navigation(
         ),
         st.Page(
             "views/results.py",
-            title="Results",
-            icon=":material/bar_chart:",
+            title="Cleaning Flowchart",
+            icon=":material/account_tree:",
             url_path="results",
         ),
     ]

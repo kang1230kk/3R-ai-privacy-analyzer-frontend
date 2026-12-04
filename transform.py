@@ -1,9 +1,65 @@
-"""Pure display-formatting helpers for backend JSON responses."""
+"""Pure display-formatting and SVG flowchart helpers for backend JSON responses."""
 
 from __future__ import annotations
 
-import json
+import html
 from typing import Any
+
+DEFAULT_PARAMETER_SCHEMA: list[dict[str, Any]] = [
+    {
+        "name": "drop_duplicates",
+        "label": "Drop duplicate rows",
+        "type": "bool",
+        "default": True,
+        "help": "Remove exact duplicate rows before missing-ratio filtering.",
+    },
+    {
+        "name": "max_missing_ratio",
+        "label": "Max missing ratio per row",
+        "type": "slider",
+        "min": 0.0,
+        "max": 1.0,
+        "step": 0.05,
+        "default": 0.5,
+        "help": "Drop rows whose missing-column fraction exceeds this limit.",
+    },
+    {
+        "name": "iqr_multiplier",
+        "label": "IQR outlier multiplier",
+        "type": "slider",
+        "min": 0.5,
+        "max": 5.0,
+        "step": 0.1,
+        "default": 1.5,
+        "help": "Keep non-null target values within [Q1 - k*IQR, Q3 + k*IQR].",
+    },
+    {
+        "name": "min_value",
+        "label": "Min value bound (optional)",
+        "type": "number",
+        "default": None,
+        "help": "Optional lower bound on the target column.",
+    },
+    {
+        "name": "max_value",
+        "label": "Max value bound (optional)",
+        "type": "number",
+        "default": None,
+        "help": "Optional upper bound on the target column.",
+    },
+    {
+        "name": "target",
+        "label": "Target numeric column (optional)",
+        "type": "text",
+        "default": None,
+        "help": "Numeric column used for outlier filtering (defaults to last numeric column).",
+    },
+]
+
+
+def default_params_from_schema(schema: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build a default parameter dictionary from backend schema descriptors."""
+    return {item["name"]: item.get("default") for item in schema if "name" in item}
 
 
 def metadata_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -13,50 +69,132 @@ def metadata_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return [dict(col) for col in columns]
 
 
-def numeric_summary_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Convert numeric_summary dictionary into table-friendly rows."""
-    summary = payload.get("numeric_summary") or {}
+def flowchart_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract ordered pipeline step records (without nested dicts) for tables/charts."""
     rows: list[dict[str, Any]] = []
-    for column, stats in summary.items():
-        row = {"column": column}
+    for step in payload.get("flowchart_steps") or []:
+        rows.append(
+            {
+                "step": step.get("step"),
+                "parameter": step.get("parameter"),
+                "rows_before": step.get("rows_before"),
+                "rows_removed": step.get("rows_removed"),
+                "rows_after": step.get("rows_after"),
+                "missing_cells_after": step.get("missing_cells_after"),
+            }
+        )
+    return rows
+
+
+def step_summary_rows(step: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert one step's step_summary dictionary into table-friendly rows."""
+    summary = step.get("step_summary") or {}
+    rows: list[dict[str, Any]] = []
+    for col, stats in summary.items():
+        row = {"column": col}
         row.update(stats)
         rows.append(row)
     return rows
 
 
-def group_summary_rows(
-    payload: dict[str, Any],
-) -> tuple[str | None, str | None, list[dict[str, Any]]]:
-    """Extract (group_column, target_column, group_rows) from group_summary."""
-    group_summary = payload.get("group_summary")
-    if not group_summary:
-        return None, None, []
-    return (
-        group_summary.get("group_column"),
-        group_summary.get("target_column"),
-        [dict(item) for item in (group_summary.get("groups") or [])],
-    )
+def before_after_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Combine before_summary and after_summary into side-by-side table rows."""
+    before = payload.get("before_summary") or {}
+    after = payload.get("after_summary") or {}
+    rows: list[dict[str, Any]] = []
+    for col, b_stats in before.items():
+        a_stats = after.get(col) or {}
+        rows.append(
+            {
+                "column": col,
+                "count_before": b_stats.get("count"),
+                "count_after": a_stats.get("count"),
+                "missing_before": b_stats.get("missing_count"),
+                "missing_after": a_stats.get("missing_count"),
+                "mean_before": b_stats.get("mean"),
+                "mean_after": a_stats.get("mean"),
+                "std_before": b_stats.get("std"),
+                "std_after": a_stats.get("std"),
+                "median_before": b_stats.get("median"),
+                "median_after": a_stats.get("median"),
+            }
+        )
+    return rows
 
 
-def regression_coef_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Convert linear_regression coefficients dictionary into chart/table rows."""
-    regression = payload.get("linear_regression")
-    if not regression:
-        return []
-    coefficients = regression.get("coefficients") or {}
-    return [
-        {"feature": feature, "coefficient": value}
-        for feature, value in coefficients.items()
+def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
+    """Render a self-contained SVG flowchart showing row counts at every cleaning step."""
+    if not steps:
+        return "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='60'></svg>"
+
+    box_w = 560
+    box_h = 74
+    gap = 34
+    pad_x = 30
+    pad_y = 20
+    width = box_w + pad_x * 2
+    height = pad_y * 2 + len(steps) * box_h + (len(steps) - 1) * gap
+
+    elements: list[str] = [
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
+            f'width="100%" height="{height}" '
+            'style="font-family: Inter, system-ui, sans-serif; background: #ffffff;">'
+        ),
+        (
+            "<defs>"
+            '<marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" '
+            'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+            '<path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />'
+            "</marker>"
+            "</defs>"
+        ),
     ]
 
+    total = len(steps)
+    for idx, step in enumerate(steps):
+        y = pad_y + idx * (box_h + gap)
+        if idx == 0:
+            fill, stroke, title_color = "#eff6ff", "#3b82f6", "#1e3a8a"
+        elif idx == total - 1:
+            fill, stroke, title_color = "#ecfdf5", "#10b981", "#065f46"
+        else:
+            fill, stroke, title_color = "#fffbeb", "#f59e0b", "#92400e"
 
-def build_ai_handoff_prompt(payload: dict[str, Any]) -> str:
-    """Format a privacy-safe prompt containing only aggregate backend outputs."""
-    safe_json = json.dumps(payload, indent=2, sort_keys=True)
-    return (
-        "You are an AI statistical advisor. The raw CSV rows, fitted values, and "
-        "residuals are strictly isolated inside our backend container. Based ONLY on "
-        "the privacy-safe metadata and aggregate model results below, summarize the "
-        "key patterns, limitations, and practical recommendations:\n\n"
-        f"{safe_json}"
-    )
+        name = html.escape(str(step.get("step", f"Step {idx + 1}")))
+        param = html.escape(str(step.get("parameter", "")))
+        before = int(step.get("rows_before", 0))
+        removed = int(step.get("rows_removed", 0))
+        after = int(step.get("rows_after", 0))
+
+        badge = f"Rows: {after}" if idx == 0 else f"In: {before} | Removed: -{removed} | Out: {after}"
+        badge_escaped = html.escape(badge)
+
+        elements.append(
+            f'<rect x="{pad_x}" y="{y}" width="{box_w}" height="{box_h}" '
+            f'rx="10" fill="{fill}" stroke="{stroke}" stroke-width="2" />'
+        )
+        elements.append(
+            f'<text x="{pad_x + 16}" y="{y + 26}" font-size="15" font-weight="700" '
+            f'fill="{title_color}">{name}</text>'
+        )
+        elements.append(
+            f'<text x="{pad_x + 16}" y="{y + 49}" font-size="12" fill="#334155">'
+            f"Param: {param}</text>"
+        )
+        elements.append(
+            f'<text x="{pad_x + box_w - 16}" y="{y + 26}" font-size="13" '
+            f'font-weight="600" text-anchor="end" fill="#0f172a">{badge_escaped}</text>'
+        )
+
+        if idx < total - 1:
+            x_mid = pad_x + box_w // 2
+            y_start = y + box_h
+            y_end = y + box_h + gap - 4
+            elements.append(
+                f'<line x1="{x_mid}" y1="{y_start}" x2="{x_mid}" y2="{y_end}" '
+                f'stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />'
+            )
+
+    elements.append("</svg>")
+    return "\n".join(elements)

@@ -16,11 +16,31 @@ def test_backend_url_default_and_override(monkeypatch):
     assert client.backend_url() == "http://backend:8000"
 
 
-def test_send_success_with_optional_params(monkeypatch):
-    """send forwards optional target and group_by params and returns parsed JSON."""
+def test_fetch_schema_success_and_failure(monkeypatch):
+    """fetch_schema parses parameter descriptors and handles errors cleanly."""
+    mock_ok = Mock()
+    mock_ok.ok = True
+    mock_ok.json.return_value = {"parameters": [{"name": "drop_duplicates", "type": "bool"}]}
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_ok)
+
+    ok, params = client.fetch_schema("http://backend:8000")
+    assert ok is True
+    assert params == [{"name": "drop_duplicates", "type": "bool"}]
+
+    def raise_conn(*args, **kwargs):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "get", raise_conn)
+    ok_err, msg = client.fetch_schema("http://backend:8000")
+    assert ok_err is False
+    assert "Could not connect" in msg
+
+
+def test_send_forwards_dynamic_cleaning_parameters(monkeypatch):
+    """send serializes dynamic parameter dictionaries into query params."""
     mock_response = Mock()
     mock_response.ok = True
-    mock_response.json.return_value = {"metadata": {"n_rows": 10}}
+    mock_response.json.return_value = {"metadata": {"n_rows_after": 10}}
 
     captured = {}
 
@@ -35,16 +55,28 @@ def test_send_success_with_optional_params(monkeypatch):
 
     ok, body = client.send(
         "http://backend:8000",
-        "sample.csv",
+        "dirty.csv",
         b"a,b\n1,2\n",
-        target="b",
-        group_by="a",
+        params={
+            "drop_duplicates": False,
+            "max_missing_ratio": 0.25,
+            "iqr_multiplier": 2.0,
+            "min_value": 0.0,
+            "max_value": None,
+            "target": " b ",
+        },
     )
 
     assert ok is True
-    assert body == {"metadata": {"n_rows": 10}}
+    assert body == {"metadata": {"n_rows_after": 10}}
     assert captured["url"] == "http://backend:8000/predict"
-    assert captured["params"] == {"target": "b", "group_by": "a"}
+    assert captured["params"] == {
+        "drop_duplicates": "false",
+        "max_missing_ratio": "0.25",
+        "iqr_multiplier": "2.0",
+        "min_value": "0.0",
+        "target": "b",
+    }
 
 
 def test_send_handles_422_error(monkeypatch):
