@@ -51,11 +51,22 @@ def _github_push_dialog(full_script: str, pipeline: list[dict]) -> None:
         target_repo = selected_opt
         default_branch = str(repo_by_name[selected_opt].get("default_branch") or "main")
 
-    branch = st.text_input(
-        "目標分支",
-        value=default_branch,
-        help="可輸入既有分支（如 main）或新分支名稱（如 feat/clean-data，系統會自動從預設分支建立）。",
-    ).strip()
+    push_mode = st.radio(
+        "推送方式",
+        ["建立新分支（可開 PR）", f"直接推送至預設分支（{default_branch}）"],
+        horizontal=True,
+    )
+    is_new_branch = push_mode.startswith("建立新分支")
+    if is_new_branch:
+        branch = st.text_input(
+            "新分支名稱",
+            value="feat/data-cleaning-pipeline",
+            help=f"系統會自動從 `{default_branch}` 建立此新分支並推送程式碼。",
+        ).strip()
+        st.caption(f"將自動從 `{default_branch}` 開立新分支 `{branch or '...'}`")
+    else:
+        branch = default_branch
+
     file_path = st.text_input(
         "檔案路徑（.py）",
         value="clean_data.py",
@@ -67,13 +78,17 @@ def _github_push_dialog(full_script: str, pipeline: list[dict]) -> None:
     ).strip()
 
     opt_l, opt_r = st.columns(2)
-    include_json = opt_l.checkbox("同時推送流程規格檔 (.json)", value=False)
+    include_json = opt_l.checkbox(
+        "同時推送流程規格檔 (.json)",
+        value=False,
+        help="額外推送一份結構化 .pipeline.json，紀錄每一步驟名稱、說明與程式碼，方便未來還原流程圖。",
+    )
     can_pr = bool(branch) and branch != default_branch
     create_pr = opt_r.checkbox(
         "自動建立 Pull Request",
-        value=False,
+        value=is_new_branch,
         disabled=not can_pr,
-        help="當目標分支不同於預設分支時可自動建立 PR。",
+        help="選擇「建立新分支」且分支名稱不同於預設分支時，推送後自動建立 PR。",
     )
 
     with st.expander("檢視即將推送的程式碼", expanded=False):
