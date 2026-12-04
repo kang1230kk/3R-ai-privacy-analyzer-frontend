@@ -7,8 +7,10 @@ import requests
 from planner import (
     DEFAULT_STEP_CATALOG,
     build_blind_ai_context,
+    build_offline_thinking,
     plan_offline,
     plan_with_bridge,
+    plan_with_bridge_full,
 )
 
 SAMPLE_META = {
@@ -103,6 +105,8 @@ def test_plan_offline_incremental_chinese_and_english():
     assert pipe_same4 == pipe3
     assert cmd_sum is not None
     assert "'department'" in cmd_sum["code"] and "value_counts" in cmd_sum["code"]
+    thinking_trace = build_offline_thinking(ctx_summary_mention, pipe3, pipe_same4, cmd_sum)
+    assert "@department" in thinking_trace and "0 筆原始資料暴露" in thinking_trace
 
     ctx4 = build_blind_ai_context(SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "清空")
     _, pipe4, cmd4 = plan_offline(ctx4)
@@ -119,6 +123,7 @@ def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
     mock_ok = Mock()
     mock_ok.ok = True
     mock_ok.json.return_value = {
+        "thinking": "先清除前後空白，再看前 5 筆資料。",
         "reply": "Added trim_whitespace.",
         "pipeline": [{"op": "trim_whitespace"}],
         "command": {"label": "查看前5筆", "code": "df.head(5)"},
@@ -131,12 +136,13 @@ def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
         return mock_ok
 
     monkeypatch.setattr(requests, "post", fake_post)
-    ok, reply, pipe, cmd = plan_with_bridge(
+    ok, reply, pipe, cmd, thinking = plan_with_bridge_full(
         "http://host.docker.internal:8090", ctx, model="opus"
     )
     assert ok is True
     assert pipe == [{"op": "trim_whitespace"}]
     assert cmd == {"label": "查看前5筆", "code": "df.head(5)"}
+    assert "清除前後空白" in thinking
     assert captured["json"]["model"] == "opus"
     assert "trim_whitespace" in reply
 

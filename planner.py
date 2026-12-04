@@ -152,12 +152,12 @@ def validate_planned_pipeline(
     return sanitized
 
 
-def plan_with_bridge(
+def plan_with_bridge_full(
     bridge_url: str,
     blind_context: dict[str, Any],
     model: str = "sonnet",
-) -> tuple[bool, str, list[dict[str, Any]] | None, dict[str, str] | None]:
-    """Send blind context + model to host AI CLI bridge and validate pipeline/command."""
+) -> tuple[bool, str, list[dict[str, Any]] | None, dict[str, str] | None, str]:
+    """Send blind context + model to host AI CLI bridge and return thinking + plan."""
     address = f"{bridge_url.rstrip('/')}/plan"
     payload = {**blind_context, "model": model}
     try:
@@ -169,9 +169,10 @@ def plan_with_bridge(
             "請在本機執行 `python ai_bridge.py`，或切換回「內建盲測引擎（離線）」。",
             None,
             None,
+            "",
         )
     except requests.Timeout:
-        return False, f"連線至本機 AI Bridge（{address}）逾時。", None, None
+        return False, f"連線至本機 AI Bridge（{address}）逾時。", None, None, ""
 
     try:
         body = response.json()
@@ -181,6 +182,7 @@ def plan_with_bridge(
             f"本機 AI Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。",
             None,
             None,
+            "",
         )
 
     if not response.ok:
@@ -190,19 +192,20 @@ def plan_with_bridge(
             f"本機 AI Bridge 發生錯誤（HTTP {response.status_code}）：{detail}",
             None,
             None,
+            "",
         )
 
     allowed_ops = {item["op"] for item in blind_context.get("allowed_steps", [])}
     try:
         pipeline = validate_planned_pipeline(body.get("pipeline", []), allowed_ops)
     except ValueError as error:
-        return False, str(error), None, None
+        return False, str(error), None, None, ""
 
     raw_cmd = body.get("command")
     command: dict[str, str] | None = None
     if raw_cmd is not None:
         if not isinstance(raw_cmd, dict) or not isinstance(raw_cmd.get("code"), str):
-            return False, "AI 回傳的資料指令格式無效。", None, None
+            return False, "AI 回傳的資料指令格式無效。", None, None, ""
         code_text = raw_cmd["code"].strip()
         if code_text:
             command = {
@@ -210,7 +213,61 @@ def plan_with_bridge(
                 "code": code_text,
             }
 
-    return True, str(body.get("reply", "已更新流程或資料指令。")), pipeline, command
+    thinking = str(body.get("thinking") or "").strip()
+    return True, str(body.get("reply", "已更新流程或資料指令。")), pipeline, command, thinking
+
+
+def plan_with_bridge(
+    bridge_url: str,
+    blind_context: dict[str, Any],
+    model: str = "sonnet",
+) -> tuple[bool, str, list[dict[str, Any]] | None, dict[str, str] | None]:
+    """Backwards-compatible wrapper returning (ok, reply, pipeline, command)."""
+    ok, reply, pipeline, command, _ = plan_with_bridge_full(
+        bridge_url, blind_context, model=model
+    )
+    return ok, reply, pipeline, command
+
+
+def build_offline_thinking(
+    blind_context: dict[str, Any],
+    prev_pipeline: list[dict[str, Any]],
+    new_pipeline: list[dict[str, Any]],
+    command: dict[str, str] | None,
+) -> str:
+    """Build a transparent, privacy-safe reasoning trace for offline planning."""
+    schema = blind_context.get("schema") or {}
+    cols = schema.get("columns") or []
+    message = str(blind_context.get("user_message", "")).strip()
+    mentions = _extract_mentioned_columns(message, schema)
+
+    lines = [f"1. 讀取欄位結構（共 {len(cols)} 欄，0 筆原始資料暴露）。"]
+    if mentions:
+        tags = "、".join(
+            f"@{m['name']}（{'數值' if m['role'] == 'numeric' else '文字'}）"
+            for m in mentions
+        )
+        lines.append(f"2. 辨識標記欄位：{tags}。")
+    else:
+        any_col = _find_any_column(message, schema)
+        if any_col:
+            lines.append(f"2. 偵測目標欄位：`{any_col}`。")
+        else:
+            lines.append("2. 未指定單一欄位，將針對適用欄位規劃動作。")
+
+    if new_pipeline != prev_pipeline:
+        ops = " → ".join(s.get("op", "") for s in new_pipeline) or "（空白）"
+        lines.append(f"3. 更新清理流程步驟：{ops}。")
+    else:
+        lines.append(f"3. 保留既有清理流程（目前 {len(new_pipeline)} 個步驟）。")
+
+    if command is not None:
+        lines.append(f"4. 產生隔離容器資料指令「{command['label']}」，交由後端安全執行並回傳至 Output 視窗。")
+    elif new_pipeline != prev_pipeline:
+        lines.append("4. 送交後端隔離容器重新執行清理流程並更新流程圖。")
+    else:
+        lines.append("4. 未偵測到可執行的步驟或資料指令。")
+    return "\n".join(lines)
 
 
 def _extract_mentioned_columns(

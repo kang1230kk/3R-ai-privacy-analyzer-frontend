@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import streamlit as st
@@ -11,8 +12,9 @@ from planner import (
     DEFAULT_STEP_CATALOG,
     MODEL_OPTIONS,
     build_blind_ai_context,
+    build_offline_thinking,
     plan_offline,
-    plan_with_bridge,
+    plan_with_bridge_full,
 )
 
 MODEL_BY_LABEL = {item["label"]: item for item in MODEL_OPTIONS}
@@ -20,6 +22,13 @@ MODEL_LABELS = [item["label"] for item in MODEL_OPTIONS]
 
 STUDIO_CSS = """
 <style>
+div[data-testid="stStatusWidget"],
+[data-testid="stStatusWidget"],
+.stStatusWidget {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+}
 div[data-testid="stMainBlockContainer"] {
     padding-top: 4.5rem !important;
     padding-bottom: 1rem !important;
@@ -217,6 +226,96 @@ CHAT_CSS = """
 .msg-row.assistant .msg-bubble {
   max-width: calc(100% - 34px);
   padding: 2px 2px;
+}
+.assistant-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: calc(100% - 34px);
+  min-width: 0;
+  flex: 1;
+}
+.assistant-col .msg-bubble {
+  max-width: 100%;
+}
+.thinking-box {
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--st-text-color, #475569);
+}
+.thinking-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  padding: 3px 8px 3px 6px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+.thinking-summary::-webkit-details-marker {
+  display: none;
+}
+.thinking-summary:hover {
+  opacity: 1;
+  background: var(--st-secondary-background-color, rgba(148, 163, 184, 0.14));
+}
+.thinking-summary svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.thinking-chevron {
+  transition: transform 0.16s ease;
+}
+.thinking-box[open] .thinking-chevron {
+  transform: rotate(90deg);
+}
+.thinking-body {
+  margin: 4px 0 2px 8px;
+  padding: 4px 0 4px 11px;
+  border-left: 2px solid color-mix(in srgb, var(--st-text-color, #64748b) 22%, transparent);
+  font-size: 12.5px;
+  line-height: 1.55;
+  opacity: 0.74;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+@keyframes thinkingPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+@keyframes shimmerText {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+.bot-avatar.thinking-active {
+  animation: thinkingPulse 1.4s ease-in-out infinite;
+}
+.thinking-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.thinking-shimmer {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--st-text-color, #334155) 45%, transparent) 0%,
+    var(--st-text-color, #0f172a) 50%,
+    color-mix(in srgb, var(--st-text-color, #334155) 45%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmerText 1.6s linear infinite;
 }
 .mention-chip {
   display: inline-block;
@@ -496,22 +595,59 @@ export default function(component) {
     modelSelect.appendChild(opt);
   });
 
+  const BOT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>';
+  const CHEVRON_SVG = '<svg class="thinking-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+
   // Render messages (empty when chat_history is empty)
   feed.innerHTML = "";
-  messages.forEach((msg) => {
+  let lastAssistantIdx = -1;
+  messages.forEach((m, i) => {
+    if (m.role !== "user") lastAssistantIdx = i;
+  });
+
+  messages.forEach((msg, idx) => {
     const role = msg.role === "user" ? "user" : "assistant";
     const row = document.createElement("div");
     row.className = "msg-row " + role;
-    if (role === "assistant") {
+    if (role === "user") {
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+      bubble.innerHTML = formatMessageHtml(msg.content || "", colSet);
+      row.appendChild(bubble);
+    } else {
       const av = document.createElement("div");
       av.className = "bot-avatar";
-      av.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/></svg>';
+      av.innerHTML = BOT_SVG;
       row.appendChild(av);
+
+      const colWrap = document.createElement("div");
+      colWrap.className = "assistant-col";
+
+      const thinkingText = String(msg.thinking || "").trim();
+      if (thinkingText) {
+        const details = document.createElement("details");
+        details.className = "thinking-box";
+        if (idx === lastAssistantIdx) details.open = true;
+
+        const summary = document.createElement("summary");
+        summary.className = "thinking-summary";
+        const dur = msg.duration_s != null ? " · " + msg.duration_s + "s" : "";
+        summary.innerHTML = CHEVRON_SVG + "<span>思考過程" + escapeHtml(dur) + "</span>";
+        details.appendChild(summary);
+
+        const body = document.createElement("div");
+        body.className = "thinking-body";
+        body.innerHTML = formatMessageHtml(thinkingText, colSet);
+        details.appendChild(body);
+        colWrap.appendChild(details);
+      }
+
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble";
+      bubble.innerHTML = formatMessageHtml(msg.content || "", colSet);
+      colWrap.appendChild(bubble);
+      row.appendChild(colWrap);
     }
-    const bubble = document.createElement("div");
-    bubble.className = "msg-bubble";
-    bubble.innerHTML = formatMessageHtml(msg.content || "", colSet);
-    row.appendChild(bubble);
     feed.appendChild(row);
   });
   feed.scrollTop = feed.scrollHeight;
@@ -647,6 +783,29 @@ export default function(component) {
     input.dataset.lastNonce = String(nonce);
     autoResize();
     updateSendState();
+
+    // Optimistically show user message + live AI thinking indicator
+    const userRow = document.createElement("div");
+    userRow.className = "msg-row user";
+    const userBubble = document.createElement("div");
+    userBubble.className = "msg-bubble";
+    userBubble.innerHTML = formatMessageHtml(text, colSet);
+    userRow.appendChild(userBubble);
+    feed.appendChild(userRow);
+
+    const thinkRow = document.createElement("div");
+    thinkRow.className = "msg-row assistant";
+    const av = document.createElement("div");
+    av.className = "bot-avatar thinking-active";
+    av.innerHTML = BOT_SVG;
+    const liveWrap = document.createElement("div");
+    liveWrap.className = "thinking-live";
+    liveWrap.innerHTML = '<span class="thinking-shimmer">正在思考...</span>';
+    thinkRow.appendChild(av);
+    thinkRow.appendChild(liveWrap);
+    feed.appendChild(thinkRow);
+    feed.scrollTop = feed.scrollHeight;
+
     setTriggerValue("action", {
       type: "send",
       text,
@@ -812,19 +971,31 @@ def handle_ai_prompt(user_prompt: str) -> None:
         {"role": "user", "content": user_prompt}
     )
 
+    t0 = time.perf_counter()
+    prev_pipeline = [dict(s) for s in pipeline]
+
     if model_spec["provider"] == "claude":
-        ok, reply, new_pipeline, command = plan_with_bridge(
+        ok, reply, new_pipeline, command, thinking = plan_with_bridge_full(
             ai_bridge_url(),
             blind_context,
             model=model_spec["model"],
         )
+        duration_s = round(time.perf_counter() - t0, 1)
         if not ok or new_pipeline is None:
             st.session_state["chat_history"].append(
-                {"role": "assistant", "content": reply}
+                {
+                    "role": "assistant",
+                    "content": reply,
+                    "thinking": thinking,
+                    "duration_s": duration_s,
+                }
             )
             return
     else:
         reply, new_pipeline, command = plan_offline(blind_context)
+        thinking = build_offline_thinking(
+            blind_context, prev_pipeline, new_pipeline, command
+        )
 
     ok_exec, body = execute(
         backend_url(),
@@ -834,9 +1005,15 @@ def handle_ai_prompt(user_prompt: str) -> None:
         code=command["code"] if command else None,
         max_rows=200,
     )
+    duration_s = round(time.perf_counter() - t0, 1)
     if not ok_exec or not isinstance(body, dict):
         st.session_state["chat_history"].append(
-            {"role": "assistant", "content": f"執行失敗：{body}"}
+            {
+                "role": "assistant",
+                "content": f"執行失敗：{body}",
+                "thinking": thinking,
+                "duration_s": duration_s,
+            }
         )
         return
 
@@ -858,7 +1035,12 @@ def handle_ai_prompt(user_prompt: str) -> None:
         }
 
     st.session_state["chat_history"].append(
-        {"role": "assistant", "content": reply}
+        {
+            "role": "assistant",
+            "content": reply,
+            "thinking": thinking,
+            "duration_s": duration_s,
+        }
     )
 
 
