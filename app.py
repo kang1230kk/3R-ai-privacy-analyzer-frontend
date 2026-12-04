@@ -2,7 +2,11 @@
 
 import streamlit as st
 
-st.set_page_config(page_title="盲測資料清理工作室", layout="wide")
+st.set_page_config(
+    page_title="盲測資料清理工作室",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 st.navigation(
     [
         st.Page(
@@ -18,5 +22,6 @@ st.navigation(
             icon=":material/account_tree:",
             url_path="results",
         ),
-    ]
+    ],
+    position="top",
 ).run()

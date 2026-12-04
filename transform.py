@@ -232,7 +232,7 @@ def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
         )
         elements.append(
             f'<text x="{pad_x + box_w // 2}" y="{y2 + 54}" font-size="12" '
-            'text-anchor="middle" fill="#64748b">請在左側「盲測 AI 助理」逐步新增清理步驟</text>'
+            'text-anchor="middle" fill="#64748b">請在右側「盲測 AI 助理」對話欄逐步新增清理步驟</text>'
         )
 
     elements.append("</svg>")
