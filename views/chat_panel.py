@@ -21,10 +21,10 @@ MODEL_LABELS = [item["label"] for item in MODEL_OPTIONS]
 STUDIO_CSS = """
 <style>
 div[data-testid="stMainBlockContainer"] {
-    padding-top: 1.25rem;
-    padding-bottom: 1.25rem;
-    padding-left: 1.5rem;
-    padding-right: 1.25rem;
+    padding-top: 4.75rem !important;
+    padding-bottom: 1.25rem !important;
+    padding-left: 1.5rem !important;
+    padding-right: 1.25rem !important;
     max-width: 100%;
 }
 div[data-testid="stHorizontalBlock"]:has(.st-key-ai_chat_dock) {
@@ -33,7 +33,7 @@ div[data-testid="stHorizontalBlock"]:has(.st-key-ai_chat_dock) {
 }
 div[data-testid="stColumn"]:has(.st-key-ai_chat_dock) {
     position: sticky;
-    top: 4rem;
+    top: 4.75rem;
     align-self: flex-start;
     overflow: visible !important;
 }
@@ -44,9 +44,9 @@ div[data-testid="stColumn"]:has(.st-key-ai_chat_dock) {
     padding: 0.7rem 0.8rem;
 }
 .st-key-ai_chat_messages {
-    height: calc(100vh - 235px) !important;
-    min-height: 300px !important;
-    max-height: 780px !important;
+    height: calc(100vh - 265px) !important;
+    min-height: 260px !important;
+    max-height: 760px !important;
     overflow-y: auto !important;
     padding-right: 0.2rem;
 }

@@ -10,17 +10,17 @@ st.set_page_config(
 st.navigation(
     [
         st.Page(
-            "views/results.py",
-            title="清理流程圖",
-            icon=":material/account_tree:",
-            url_path="studio",
-            default=True,
-        ),
-        st.Page(
             "views/data_view.py",
             title="資料檢視",
             icon=":material/table_view:",
             url_path="data",
+            default=True,
+        ),
+        st.Page(
+            "views/results.py",
+            title="清理流程圖",
+            icon=":material/account_tree:",
+            url_path="studio",
         ),
     ],
     position="top",
