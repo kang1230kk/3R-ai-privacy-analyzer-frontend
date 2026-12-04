@@ -116,15 +116,20 @@ def build_end_to_end_script(
     if not steps and pipeline:
         steps = [dict(s) for s in pipeline]
 
-    lines = [
-        "import numpy as np",
-        "import pandas as pd",
-        "",
-        "",
-        "def clean_data(df: pd.DataFrame) -> pd.DataFrame:",
-        '    """End-to-end data cleaning pipeline (input: raw df -> output: cleaned df)."""',
-        "    df = df.copy()",
-    ]
+    all_code = "\n".join(str(s.get("code") or "") for s in steps)
+    lines: list[str] = []
+    if re.search(r"\bnp\.", all_code):
+        lines.append("import numpy as np")
+    lines.extend(
+        [
+            "import pandas as pd",
+            "",
+            "",
+            "def clean_data(df: pd.DataFrame) -> pd.DataFrame:",
+            '    """End-to-end data cleaning pipeline (input: raw df -> output: cleaned df)."""',
+            "    df = df.copy()",
+        ]
+    )
     if not steps:
         lines.append("    # 尚未新增清理步驟")
         lines.append("    return df")
