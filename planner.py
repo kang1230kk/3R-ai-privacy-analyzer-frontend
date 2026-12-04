@@ -9,10 +9,10 @@ import requests
 
 MODEL_OPTIONS: list[dict[str, str]] = [
     {"label": "內建盲測引擎（離線）", "provider": "builtin", "model": "builtin"},
-    {"label": "Claude Opus 4.6 (opus)", "provider": "claude", "model": "opus"},
-    {"label": "Claude Sonnet 4.6 (sonnet)", "provider": "claude", "model": "sonnet"},
-    {"label": "Claude Haiku 4.5 (haiku)", "provider": "claude", "model": "haiku"},
-    {"label": "Claude Fable 5 (fable)", "provider": "claude", "model": "fable"},
+    {"label": "Claude Fable 5.2", "provider": "claude", "model": "fable"},
+    {"label": "Claude Opus 5.5", "provider": "claude", "model": "claude-opus-5-5"},
+    {"label": "Claude Sonnet 5.5", "provider": "claude", "model": "sonnet"},
+    {"label": "Claude Haiku 5.5", "provider": "claude", "model": "haiku"},
 ]
 
 DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
@@ -355,11 +355,23 @@ def _plan_data_command(
             {"label": f"查看後 {n} 筆資料", "code": f"df.tail({n})"},
         )
 
-    if (
-        any(k in lower for k in ["缺失", "缺值", "空值", "遺漏", "missing", "isna", "null"])
-        and is_inspect
-        and not is_modify
-    ):
+    has_na_kw = (
+        any(k in lower for k in ["缺失", "缺值", "空值", "遺漏", "漏值", "missing", "n/a"])
+        or bool(re.search(r"(?<![a-z0-9_])(?:na|nan|null|isna|none)(?![a-z0-9_])", lower))
+    )
+    if has_na_kw and not is_modify:
+        any_col = _find_any_column(message, schema)
+        if any_col:
+            code = (
+                f"na_cnt = int(df[{any_col!r}].isna().sum())\n"
+                "total = int(len(df))\n"
+                "ratio = round(na_cnt / total * 100, 2) if total else 0.0\n"
+                f"result = f'{any_col} NA = {{na_cnt}} / {{total}} ({{ratio}}%)'"
+            )
+            return (
+                f"已於隔離容器統計 `{any_col}` 的 NA／缺失筆數（結果顯示於左側 Output 視窗）。",
+                {"label": f"{any_col} NA 數量", "code": code},
+            )
         return (
             "已於隔離容器執行缺失值檢查（結果僅呈現於左側 Output 視窗）。",
             {
@@ -413,7 +425,11 @@ def _plan_data_command(
         stat_name
         for stat_name, kws in stat_defs
         if any(
-            (re.search(rf"\b{re.escape(kw)}\b", lower) if kw.isascii() else kw in lower)
+            (
+                re.search(rf"(?<![a-z0-9_]){re.escape(kw)}(?![a-z0-9_])", lower)
+                if kw.isascii()
+                else kw in lower
+            )
             for kw in kws
         )
     ]

@@ -81,12 +81,20 @@ def test_plan_offline_incremental_chinese_and_english():
     assert "isna()" in cmd_missing["code"]
 
     ctx_mean = build_blind_ai_context(
-        SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "跑 billing_amount 的 mean"
+        SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "算billing_amount的mean"
     )
     _, pipe_same2, cmd_mean = plan_offline(ctx_mean)
     assert pipe_same2 == pipe3
     assert cmd_mean is not None
     assert "billing_amount" in cmd_mean["code"] and ".mean()" in cmd_mean["code"]
+
+    ctx_na = build_blind_ai_context(
+        SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "看一下department有多少NA"
+    )
+    _, pipe_same3, cmd_na = plan_offline(ctx_na)
+    assert pipe_same3 == pipe3
+    assert cmd_na is not None
+    assert "department" in cmd_na["code"] and ".isna().sum()" in cmd_na["code"]
 
     ctx4 = build_blind_ai_context(SAMPLE_META, pipe3, DEFAULT_STEP_CATALOG, "清空")
     _, pipe4, cmd4 = plan_offline(ctx4)
