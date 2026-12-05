@@ -32,7 +32,7 @@ Give the frontend the same `AI_BRIDGE_TOKEN` (in Compose, put it in the backend 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `AI_BRIDGE_TOKEN` | none (required) | Shared secret. The bridge refuses to start without it; every request except `GET /health` needs it, or gets HTTP `401`. |
-| `AI_BRIDGE_HOST` | `127.0.0.1` | Listen address. Docker Desktop containers still reach it at `http://host.docker.internal:8090`. Do not use `0.0.0.0`. |
+| `AI_BRIDGE_HOST` | `127.0.0.1` | Listen address. Docker Desktop containers still reach it at `http://host.docker.internal:8090`. On Linux with Docker Engine (no Docker Desktop), containers cannot reach `127.0.0.1` on the host: set it to the `docker0` address that `host.docker.internal` points to (usually `172.17.0.1`; see `ip -4 addr show docker0`). Do not use `0.0.0.0`. |
 | `AI_BRIDGE_PORT` | `8090` | Listen port. |
 | `AI_BRIDGE_ALLOWED_REPOS` | `kang1230kk/3R-ai-privacy-analyzer-backend` | Comma-separated repositories the bridge may open pull requests in. |
 | `AI_BRIDGE_URL` (frontend) | `http://host.docker.internal:8090` | Where the frontend finds the bridge. |
