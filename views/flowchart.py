@@ -324,11 +324,14 @@ export default function(component) {
     const first = steps[0];
     const last = steps[steps.length - 1];
     const nSteps = Math.max(0, steps.length - 1);
-    const r0 = first.rows_after ?? first.rows_before ?? 0;
+    const r0 = first.rows_after ?? first.rows_before;
     const r1 = last.rows_after ?? r0;
     const c0 = first.cols_after ?? first.cols_before;
     const c1 = last.cols_after ?? c0;
-    let summary = "共 " + nSteps + " 個清理步驟 · 資料列 " + r0 + " → " + r1;
+    let summary = "共 " + nSteps + " 個清理步驟";
+    if (r0 != null && r1 != null) {
+      summary += " · 資料列 " + r0 + " → " + r1;
+    }
     if (c0 != null && c1 != null) {
       summary += " · 欄位 " + c0 + " → " + c1;
     }
@@ -369,7 +372,9 @@ export default function(component) {
     const cAfter = step.cols_after;
     const cRem = step.cols_removed || 0;
 
-    if (isInput) {
+    if (rAfter == null) {
+      // A planned step before any upload: no counts to show yet.
+    } else if (isInput) {
       const shapeText =
         cAfter != null ? rAfter + " 列 × " + cAfter + " 欄" : rAfter + " 列";
       badges.appendChild(makeBadge(shapeText, false));

@@ -9,6 +9,7 @@ from typing import Any
 import requests
 
 ENDPOINT = "/predict"
+CLEAN_CSV_ENDPOINT = "/clean-csv"
 EXECUTE_ENDPOINT = "/execute"
 SCHEMA_ENDPOINT = "/schema"
 EXPORT_ENDPOINT = "/export"
@@ -63,6 +64,8 @@ def fetch_schema(base_url: str) -> tuple[bool, dict[str, Any] | str]:
         "parameters": list(body.get("parameters") or []),
         "step_catalog": list(body.get("step_catalog") or []),
         "dataset": dict(body.get("dataset") or {}),
+        # Backends before this field return no steps; the page then shows none.
+        "pipeline_steps": list(body.get("pipeline_steps") or []),
     }
 
 
@@ -101,6 +104,44 @@ def send(base_url: str, name: str, content: bytes) -> tuple[bool, object]:
             f"後端拒絕這個檔案（HTTP {response.status_code}）：{detail}",
         )
     return True, body
+
+
+def download_cleaned_csv(
+    base_url: str, name: str, content: bytes
+) -> tuple[bool, bytes | str, str]:
+    """POST one CSV to /clean-csv; return (ok, cleaned CSV bytes or message, file name)."""
+    address = f"{base_url}{CLEAN_CSV_ENDPOINT}"
+    stem = name.rsplit(".", 1)[0] or "data"
+    fallback_name = f"{stem}_cleaned.csv"
+    try:
+        response = requests.post(
+            address,
+            files={"file": (name, content, "text/csv")},
+            timeout=TIMEOUT_SECONDS,
+        )
+    except requests.ConnectionError:
+        return False, f"無法連線至後端（{address}），無法下載清理後的資料。", fallback_name
+    except requests.Timeout:
+        return False, f"後端（{address}）超過 {TIMEOUT_SECONDS} 秒未回應。", fallback_name
+
+    if response.status_code == 404:
+        return (
+            False,
+            "這個後端版本還沒有 /clean-csv，無法下載清理後的資料。請更新後端。",
+            fallback_name,
+        )
+    if not response.ok:
+        try:
+            body = response.json()
+            detail = body.get("detail", body) if isinstance(body, dict) else body
+        except requests.exceptions.JSONDecodeError:
+            detail = response.text
+        return (
+            False,
+            f"後端無法產生清理後的資料（HTTP {response.status_code}）：{detail}",
+            fallback_name,
+        )
+    return True, response.content, fallback_name
 
 
 def execute(

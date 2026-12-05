@@ -260,3 +260,73 @@ def test_open_pipeline_pr_connection_error(monkeypatch):
     )
     assert ok is False
     assert "python ai_bridge.py" in message
+
+
+def test_fetch_schema_returns_the_cleaning_steps(monkeypatch):
+    """fetch_schema passes on pipeline_steps, or an empty list from older backends."""
+    steps = [{"title": "去除重複列", "description": "d", "code": "def step_2(df): ..."}]
+    mock_ok = Mock()
+    mock_ok.ok = True
+    mock_ok.json.return_value = {"parameters": [], "pipeline_steps": steps}
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_ok)
+    assert client.fetch_schema("http://backend:8000")[1]["pipeline_steps"] == steps
+
+    mock_ok.json.return_value = {"parameters": []}
+    assert client.fetch_schema("http://backend:8000")[1]["pipeline_steps"] == []
+
+
+def test_download_cleaned_csv_posts_the_file_to_clean_csv(monkeypatch):
+    """download_cleaned_csv returns the cleaned CSV bytes and a file name."""
+    mock_response = Mock()
+    mock_response.ok = True
+    mock_response.status_code = 200
+    mock_response.content = b"department,age\nA,30\n"
+    captured = {}
+
+    def fake_post(url, files, timeout):
+        captured["url"] = url
+        captured["files"] = files
+        return mock_response
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ok, data, name = client.download_cleaned_csv(
+        "http://backend:8000", "bills.csv", b"raw"
+    )
+
+    assert ok is True
+    assert data == b"department,age\nA,30\n"
+    assert name == "bills_cleaned.csv"
+    assert captured["url"] == "http://backend:8000/clean-csv"
+    assert captured["files"] == {"file": ("bills.csv", b"raw", "text/csv")}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (404, {"detail": "Not Found"}, "還沒有 /clean-csv"),
+        (422, {"detail": "bad.csv: Missing required column(s): bmi"}, "bmi"),
+    ],
+)
+def test_download_cleaned_csv_reports_errors(monkeypatch, status, body, expected):
+    """An old backend (404) or invalid CSV (422) gives a message, not bytes."""
+    mock_response = Mock()
+    mock_response.ok = False
+    mock_response.status_code = status
+    mock_response.json.return_value = body
+    monkeypatch.setattr(requests, "post", lambda *args, **kwargs: mock_response)
+
+    ok, message, _ = client.download_cleaned_csv("http://b:8000", "bad.csv", b"")
+    assert ok is False
+    assert expected in message
+
+
+def test_download_cleaned_csv_connection_error(monkeypatch):
+    """A backend that is down gives a message instead of raising."""
+
+    def raise_conn(*args, **kwargs):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "post", raise_conn)
+    ok, message, _ = client.download_cleaned_csv("http://b:8000", "a.csv", b"")
+    assert ok is False
+    assert "無法連線至後端" in message
