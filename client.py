@@ -54,60 +54,28 @@ def fetch_schema(base_url: str) -> tuple[bool, dict[str, Any] | str]:
     return True, {
         "parameters": list(body.get("parameters") or []),
         "step_catalog": list(body.get("step_catalog") or []),
+        "dataset": dict(body.get("dataset") or {}),
     }
 
 
-def _serialize_params(
-    params: dict[str, object] | None,
-    pipeline: list[dict[str, Any]] | None,
-) -> dict[str, str] | None:
-    """Serialize non-empty parameter values and optional pipeline JSON."""
-    query: dict[str, str] = {}
-    if params:
-        for key, value in params.items():
-            if value is None:
-                continue
-            if isinstance(value, bool):
-                query[key] = "true" if value else "false"
-            elif isinstance(value, str):
-                stripped = value.strip()
-                if stripped:
-                    query[key] = stripped
-            else:
-                query[key] = str(value)
-    if pipeline is not None:
-        query["pipeline"] = json.dumps(pipeline)
-    return query or None
-
-
-def send(
-    base_url: str,
-    name: str,
-    content: bytes,
-    params: dict[str, object] | None = None,
-    pipeline: list[dict[str, Any]] | None = None,
-) -> tuple[bool, object]:
-    """POST one CSV and dynamic cleaning parameters/pipeline to the backend."""
+def send(base_url: str, name: str, content: bytes) -> tuple[bool, object]:
+    """POST one CSV to the backend's /predict and return (ok, body or message)."""
     address = f"{base_url}{ENDPOINT}"
-    query = _serialize_params(params, pipeline)
-
     try:
         response = requests.post(
             address,
             files={"file": (name, content, "text/csv")},
-            params=query,
             timeout=TIMEOUT_SECONDS,
         )
     except requests.ConnectionError:
         return (
             False,
-            f"Could not connect to the backend at {address}. "
-            "Is it running, and is BACKEND_URL configured correctly?",
+            f"無法連線至後端（{address}）。請確認後端已啟動，且 BACKEND_URL 設定正確。",
         )
     except requests.Timeout:
         return (
             False,
-            f"The backend at {address} did not respond within {TIMEOUT_SECONDS} seconds.",
+            f"後端（{address}）超過 {TIMEOUT_SECONDS} 秒未回應。",
         )
 
     try:
@@ -115,14 +83,14 @@ def send(
     except requests.exceptions.JSONDecodeError:
         return (
             False,
-            f"The backend at {address} returned HTTP {response.status_code} without JSON.",
+            f"後端（{address}）回傳 HTTP {response.status_code}，但不是 JSON。",
         )
 
     if not response.ok:
         detail = body.get("detail", body) if isinstance(body, dict) else body
         return (
             False,
-            f"The backend rejected the file (HTTP {response.status_code}): {detail}",
+            f"後端拒絕這個檔案（HTTP {response.status_code}）：{detail}",
         )
     return True, body
 
