@@ -4,23 +4,53 @@ Runs on the host (never inside Docker), accepts ONLY privacy-safe schema,
 pipeline JSON, conversation history, and optional error diagnostics (rejecting
 any forbidden raw data or output keys), and invokes `claude -p --tools ""
 --strict-mcp-config` in an isolated temporary directory.
+
+Security:
+- Listens on 127.0.0.1 by default. Docker Desktop containers still reach it
+  through http://host.docker.internal:8090.
+- Refuses to start without AI_BRIDGE_TOKEN. Every request except
+  GET /health must send the same value in the X-Bridge-Token header.
+- POST /github/pr only writes the generated pipeline files to a new branch of
+  a repository listed in AI_BRIDGE_ALLOWED_REPOS, and always opens a pull
+  request; it never pushes to the default branch.
 """
 
 from __future__ import annotations
 
-import base64
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote
 
-HOST = os.environ.get("AI_BRIDGE_HOST", "0.0.0.0")
+HOST = os.environ.get("AI_BRIDGE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AI_BRIDGE_PORT", "8090"))
-BRIDGE_VERSION = 3
+BRIDGE_VERSION = 4
+TOKEN_ENV = "AI_BRIDGE_TOKEN"
+TOKEN_HEADER = "X-Bridge-Token"
+DEFAULT_ALLOWED_REPOS = "kang1230kk/3R-ai-privacy-analyzer-backend"
+# The only files the studio may change: the pipeline spec and the two modules
+# generated from it by the backend's POST /export.
+ALLOWED_PR_PATHS = (
+    "clean_data.pipeline.json",
+    "src/ai_privacy_analyzer/dataset.py",
+    "src/ai_privacy_analyzer/pipeline_steps.py",
+)
+MAX_FILE_BYTES = 200_000
+PR_CHECKLIST = (
+    "Opened by the Blind Data Cleaning Studio. It contains generated code and "
+    "column names only, no data rows.\n\n"
+    "Review checklist:\n"
+    "- [ ] 步驟說明和程式碼符合預期\n"
+    "- [ ] `make test-all` 通過（含一致性與同步測試）\n"
+    "- [ ] 若結果改變，已更新 `tests/data/hospital_sample_expected.json`\n"
+    "- [ ] 若欄位改變，已更新 `tests/data/` 的範例 CSV 和 README 的欄位表\n"
+)
 ALLOWED_TOP_KEYS = {
     "schema",
     "current_pipeline",
@@ -31,30 +61,27 @@ ALLOWED_TOP_KEYS = {
     "user_message",
     "model",
 }
-ALLOWED_GITHUB_PUSH_KEYS = {
-    "repo",
-    "branch",
-    "file_path",
-    "commit_message",
-    "script",
-    "pipeline",
-    "include_pipeline_json",
-    "create_pr",
-}
+ALLOWED_GITHUB_PR_KEYS = {"repo", "branch", "commit_message", "files"}
 MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
-REPO_NAME_RE = re.compile(r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$")
 BRANCH_NAME_RE = re.compile(r"^[a-zA-Z0-9._/-]{1,120}$")
-FORBIDDEN_DATA_EXTS = (
-    ".csv",
-    ".tsv",
-    ".xlsx",
-    ".xls",
-    ".parquet",
-    ".feather",
-    ".sqlite",
-    ".db",
-    ".pkl",
-)
+PROTECTED_BRANCHES = {"main", "master"}
+
+
+def _expected_token() -> str:
+    return os.environ.get(TOKEN_ENV, "").strip()
+
+
+def _token_ok(sent: str | None) -> bool:
+    """Compare the request's token with AI_BRIDGE_TOKEN in constant time."""
+    expected = _expected_token()
+    if not expected or sent is None:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _allowed_repos() -> set[str]:
+    raw = os.environ.get("AI_BRIDGE_ALLOWED_REPOS", DEFAULT_ALLOWED_REPOS)
+    return {item.strip() for item in raw.split(",") if item.strip()}
 
 
 def _claude_command(model: str | None = None) -> list[str]:
@@ -172,9 +199,10 @@ def _list_github_repos() -> dict:
         raise RuntimeError(f"無法讀取 GitHub 儲存庫清單（請確認本機已執行 `gh auth login`）：{err}")
     raw_items = json.loads(proc.stdout or "[]")
     repos = []
+    allowed = _allowed_repos()
     for item in raw_items:
         name = str(item.get("nameWithOwner") or "").strip()
-        if not name:
+        if name not in allowed:
             continue
         branch_ref = item.get("defaultBranchRef") or {}
         default_branch = str(branch_ref.get("name") or "main")
@@ -190,169 +218,142 @@ def _list_github_repos() -> dict:
     return {"ok": True, "user": user, "repos": repos}
 
 
-def _validate_github_push_path(raw_path: str) -> str:
-    path = raw_path.strip().replace("\\", "/")
-    if not path or path.startswith("/") or path.endswith("/") or ".." in path.split("/"):
-        raise ValueError("檔案路徑無效，請使用相對路徑（例如 `clean_data.py` 或 `pipelines/clean_data.py`）。")
-    lower = path.lower()
-    if lower.endswith(FORBIDDEN_DATA_EXTS):
-        raise ValueError("隱私保護限制：禁止推送資料檔（如 .csv/.xlsx），僅允許推送程式碼與流程規格。")
-    if not lower.endswith(".py"):
-        raise ValueError("主清理腳本檔名必須以 `.py` 結尾（例如 `clean_data.py`）。")
-    return path
+def _gh_error(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
+    return (proc.stderr or proc.stdout or fallback).strip()
 
 
-def _put_github_file(
-    repo: str,
-    branch: str,
-    file_path: str,
-    content_text: str,
-    commit_message: str,
-) -> tuple[str, str]:
-    encoded_path = quote(file_path, safe="/")
-    get_proc = _run_gh(
-        ["api", f"repos/{repo}/contents/{encoded_path}?ref={quote(branch, safe='')}"],
-        timeout=20,
+def _gh_api_json(
+    endpoint: str, *, method: str = "GET", body: dict | None = None, timeout: int = 30
+) -> dict:
+    """Call `gh api` and return the JSON response, or raise RuntimeError."""
+    args = ["api", endpoint]
+    if method != "GET":
+        args[1:1] = ["-X", method]
+    if body is not None:
+        args.extend(["--input", "-"])
+    proc = _run_gh(
+        args,
+        stdin_text=json.dumps(body, ensure_ascii=False) if body is not None else None,
+        timeout=timeout,
     )
-    existing_sha: str | None = None
-    if get_proc.returncode == 0:
-        try:
-            existing = json.loads(get_proc.stdout)
-            if isinstance(existing, dict) and existing.get("sha"):
-                existing_sha = str(existing["sha"])
-        except json.JSONDecodeError:
-            existing_sha = None
-
-    body: dict[str, object] = {
-        "message": commit_message,
-        "content": base64.b64encode(content_text.encode("utf-8")).decode("ascii"),
-        "branch": branch,
-    }
-    if existing_sha:
-        body["sha"] = existing_sha
-
-    put_proc = _run_gh(
-        ["api", "-X", "PUT", f"repos/{repo}/contents/{encoded_path}", "--input", "-"],
-        stdin_text=json.dumps(body, ensure_ascii=False),
-        timeout=30,
-    )
-    if put_proc.returncode != 0:
-        err = (put_proc.stderr or put_proc.stdout or "GitHub contents API failed").strip()
-        raise RuntimeError(f"推送檔案 `{file_path}` 至 GitHub 失敗：{err}")
-
-    resp = json.loads(put_proc.stdout)
-    file_url = str((resp.get("content") or {}).get("html_url") or "")
-    commit_url = str((resp.get("commit") or {}).get("html_url") or "")
-    return file_url, commit_url
+    if proc.returncode != 0:
+        raise RuntimeError(f"GitHub API {method} {endpoint} 失敗：{_gh_error(proc, 'gh api failed')}")
+    return json.loads(proc.stdout or "{}")
 
 
-def _push_to_github(payload: dict) -> dict:
+def _validate_pr_request(payload: dict) -> tuple[str, str, str, list[dict[str, str]]]:
+    """Check repo, branch and files against the allowlists, before any GitHub call."""
+    extra_keys = set(payload) - ALLOWED_GITHUB_PR_KEYS
+    if extra_keys:
+        raise ValueError(f"Privacy policy rejected disallowed keys in GitHub PR payload: {sorted(extra_keys)}")
+
     repo = str(payload.get("repo") or "").strip()
-    if not REPO_NAME_RE.fullmatch(repo):
-        raise ValueError("請提供正確格式的 Repository（例如 `owner/repo-name`）。")
+    allowed = _allowed_repos()
+    if repo not in allowed:
+        raise ValueError(f"Repository `{repo}` 不在允許清單內（AI_BRIDGE_ALLOWED_REPOS：{', '.join(sorted(allowed))}）。")
 
     branch = str(payload.get("branch") or "").strip()
     if (
         not BRANCH_NAME_RE.fullmatch(branch)
-        or branch.startswith("/")
-        or branch.endswith("/")
+        or branch.startswith(("/", "-", "."))
+        or branch.endswith(("/", ".", ".lock"))
         or ".." in branch
+        or "//" in branch
     ):
-        raise ValueError("分支名稱格式無效。")
+        raise ValueError(f"分支名稱 `{branch}` 格式無效。")
+    if branch in PROTECTED_BRANCHES:
+        raise ValueError(f"不能推送到 `{branch}`，請使用新的分支名稱。")
 
-    file_path = _validate_github_push_path(str(payload.get("file_path") or ""))
-    commit_message = str(payload.get("commit_message") or "").strip() or "feat: update data cleaning pipeline"
-    script = str(payload.get("script") or "").strip()
-    if not script:
-        raise ValueError("沒有可推送的清理程式碼。")
+    commit_message = str(payload.get("commit_message") or "").strip()
+    if not commit_message:
+        commit_message = "feat: update cleaning pipeline from studio"
+    if len(commit_message) > 200 or "\n" in commit_message:
+        raise ValueError("Commit message 必須是一行、200 字以內。")
 
-    # Verify repo & fetch default branch
-    repo_proc = _run_gh(["api", f"repos/{repo}"], timeout=20)
-    if repo_proc.returncode != 0:
-        err = (repo_proc.stderr or repo_proc.stdout or "Repo lookup failed").strip()
-        raise RuntimeError(f"找不到或無權限存取 `{repo}`：{err}")
-    repo_info = json.loads(repo_proc.stdout)
+    files = payload.get("files")
+    if not isinstance(files, list) or not files:
+        raise ValueError("`files` 必須是非空的清單（後端 /export 回傳的 files）。")
+    checked: list[dict[str, str]] = []
+    for item in files:
+        if not isinstance(item, dict) or set(item) != {"path", "content"}:
+            raise ValueError("`files` 的每一項必須只有 `path` 與 `content`。")
+        path, content = item["path"], item["content"]
+        if path not in ALLOWED_PR_PATHS:
+            raise ValueError(f"不允許修改 `{path}`；只能修改：{', '.join(ALLOWED_PR_PATHS)}。")
+        if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_FILE_BYTES:
+            raise ValueError(f"`{path}` 的內容必須是 {MAX_FILE_BYTES} bytes 以內的文字。")
+        if any(prev["path"] == path for prev in checked):
+            raise ValueError(f"`{path}` 重複出現。")
+        checked.append({"path": path, "content": content})
+    return repo, branch, commit_message, checked
+
+
+def _branch_exists(repo: str, branch: str) -> bool:
+    proc = _run_gh(["api", f"repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"], timeout=15)
+    if proc.returncode == 0:
+        return True
+    if "404" in _gh_error(proc, ""):
+        return False
+    raise RuntimeError(f"無法確認分支 `{branch}` 是否存在：{_gh_error(proc, 'gh api failed')}")
+
+
+def _open_pipeline_pr(payload: dict) -> dict:
+    """Commit all files to a new branch in ONE commit and open a pull request.
+
+    Validation errors raise ValueError before anything is written to GitHub.
+    The branch ref is created last, so a failure part-way leaves no branch.
+    """
+    repo, branch, commit_message, files = _validate_pr_request(payload)
+
+    repo_info = _gh_api_json(f"repos/{repo}", timeout=20)
     default_branch = str(repo_info.get("default_branch") or "main")
+    if branch == default_branch:
+        raise ValueError(f"不能推送到預設分支 `{default_branch}`，請使用新的分支名稱。")
+    if _branch_exists(repo, branch):
+        raise ValueError(f"分支 `{branch}` 已存在；為避免覆蓋別人的工作，請換一個分支名稱。")
 
-    # Create branch from default branch if it doesn't exist yet
-    ref_proc = _run_gh(
-        ["api", f"repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"],
-        timeout=15,
+    base_ref = _gh_api_json(f"repos/{repo}/git/ref/heads/{quote(default_branch, safe='/')}")
+    base_sha = str(base_ref["object"]["sha"])
+    base_commit = _gh_api_json(f"repos/{repo}/git/commits/{base_sha}")
+
+    entries = []
+    for item in files:
+        blob = _gh_api_json(
+            f"repos/{repo}/git/blobs",
+            method="POST",
+            body={"content": item["content"], "encoding": "utf-8"},
+        )
+        entries.append({"path": item["path"], "mode": "100644", "type": "blob", "sha": blob["sha"]})
+    tree = _gh_api_json(
+        f"repos/{repo}/git/trees",
+        method="POST",
+        body={"base_tree": base_commit["tree"]["sha"], "tree": entries},
     )
-    if ref_proc.returncode != 0:
-        base_proc = _run_gh(
-            ["api", f"repos/{repo}/git/ref/heads/{quote(default_branch, safe='/')}", "--jq", ".object.sha"],
-            timeout=15,
-        )
-        if base_proc.returncode != 0 or not base_proc.stdout.strip():
-            err = (base_proc.stderr or base_proc.stdout or "Empty repo or missing base branch").strip()
-            raise RuntimeError(f"無法從預設分支 `{default_branch}` 建立新分支 `{branch}`：{err}")
-        base_sha = base_proc.stdout.strip()
-        create_ref = _run_gh(
-            ["api", "-X", "POST", f"repos/{repo}/git/refs", "--input", "-"],
-            stdin_text=json.dumps({"ref": f"refs/heads/{branch}", "sha": base_sha}),
-            timeout=20,
-        )
-        if create_ref.returncode != 0:
-            err = (create_ref.stderr or create_ref.stdout or "Branch creation failed").strip()
-            raise RuntimeError(f"建立分支 `{branch}` 失敗：{err}")
-
-    file_url, commit_url = _put_github_file(
-        repo, branch, file_path, script + "\n", commit_message
+    commit = _gh_api_json(
+        f"repos/{repo}/git/commits",
+        method="POST",
+        body={"message": commit_message, "tree": tree["sha"], "parents": [base_sha]},
     )
-
-    json_file_url: str | None = None
-    if payload.get("include_pipeline_json") and isinstance(payload.get("pipeline"), list):
-        json_path = re.sub(r"\.py$", ".pipeline.json", file_path, flags=re.IGNORECASE)
-        json_text = json.dumps({"pipeline": payload["pipeline"]}, indent=2, ensure_ascii=False) + "\n"
-        json_file_url, _ = _put_github_file(
-            repo, branch, json_path, json_text, f"{commit_message} (pipeline spec)"
-        )
-
-    pr_url: str | None = None
-    if payload.get("create_pr") and branch != default_branch:
-        pr_proc = _run_gh(
-            [
-                "pr",
-                "create",
-                "--repo",
-                repo,
-                "--head",
-                branch,
-                "--base",
-                default_branch,
-                "--title",
-                commit_message,
-                "--body",
-                "Push automated end-to-end data cleaning script from Blind Data Cleaning Studio (code only, 0 raw rows).",
-            ],
-            timeout=25,
-        )
-        if pr_proc.returncode == 0 and pr_proc.stdout.strip():
-            pr_url = pr_proc.stdout.strip().splitlines()[-1].strip()
-        else:
-            view_proc = _run_gh(
-                ["pr", "view", "--repo", repo, branch, "--json", "url", "--jq", ".url"],
-                timeout=15,
-            )
-            if view_proc.returncode == 0 and view_proc.stdout.strip():
-                pr_url = view_proc.stdout.strip()
-
+    _gh_api_json(
+        f"repos/{repo}/git/refs",
+        method="POST",
+        body={"ref": f"refs/heads/{branch}", "sha": commit["sha"]},
+    )
+    pull = _gh_api_json(
+        f"repos/{repo}/pulls",
+        method="POST",
+        body={"title": commit_message, "head": branch, "base": default_branch, "body": PR_CHECKLIST},
+    )
     return {
         "ok": True,
-        "repo": repo,
+        "pr_url": str(pull.get("html_url") or ""),
         "branch": branch,
-        "default_branch": default_branch,
-        "file_path": file_path,
-        "file_url": file_url,
-        "commit_url": commit_url,
-        "json_file_url": json_file_url,
-        "pr_url": pr_url,
+        "commit_url": str(commit.get("html_url") or ""),
     }
 
 
 class BlindBridgeHandler(BaseHTTPRequestHandler):
-    """HTTP request handler for /health, /plan, /github/repos, and /github/push."""
+    """HTTP request handler for /health, /plan, /github/repos, and /github/pr."""
 
     def _send_json(self, status: int, body: dict) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -374,6 +375,13 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
+    def _authorized(self) -> bool:
+        """Send 401 and return False unless X-Bridge-Token matches AI_BRIDGE_TOKEN."""
+        if _token_ok(self.headers.get(TOKEN_HEADER)):
+            return True
+        self._send_json(401, {"detail": f"Missing or wrong {TOKEN_HEADER} header."})
+        return False
+
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/health":
             self._send_json(
@@ -387,6 +395,8 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if not self._authorized():
+            return
         if self.path == "/github/repos":
             try:
                 self._send_json(200, _list_github_repos())
@@ -396,24 +406,14 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"detail": "Not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path == "/github/push":
+        if not self._authorized():
+            return
+        if self.path == "/github/pr":
             payload = self._read_json_body()
             if payload is None:
                 return
-            extra_keys = set(payload.keys()) - ALLOWED_GITHUB_PUSH_KEYS
-            if extra_keys:
-                self._send_json(
-                    400,
-                    {
-                        "detail": (
-                            "Privacy policy rejected disallowed keys in GitHub push payload: "
-                            f"{sorted(extra_keys)}"
-                        )
-                    },
-                )
-                return
             try:
-                result = _push_to_github(payload)
+                result = _open_pipeline_pr(payload)
             except ValueError as error:
                 self._send_json(400, {"detail": str(error)})
                 return
@@ -498,10 +498,21 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
         )
 
 
-if __name__ == "__main__":
+def main() -> int:
+    if not _expected_token():
+        sys.stderr.write(
+            f"Refusing to start: set {TOKEN_ENV} to a random secret, and give the "
+            "frontend the same value (see README).\n"
+        )
+        return 1
     server = ThreadingHTTPServer((HOST, PORT), BlindBridgeHandler)
     print(
         f"Blind AI CLI Bridge v{BRIDGE_VERSION} listening on http://{HOST}:{PORT} "
-        f"(cwd={tempfile.gettempdir()})"
+        f"(cwd={tempfile.gettempdir()}, allowed repos: {', '.join(sorted(_allowed_repos()))})"
     )
     server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

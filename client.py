@@ -28,6 +28,12 @@ def ai_bridge_url() -> str:
     )
 
 
+def bridge_headers() -> dict[str, str]:
+    """Return the X-Bridge-Token header that every bridge request except /health needs."""
+    token = os.environ.get("AI_BRIDGE_TOKEN", "").strip()
+    return {"X-Bridge-Token": token} if token else {}
+
+
 def fetch_schema(base_url: str) -> tuple[bool, dict[str, Any] | str]:
     """GET parameter and step_catalog descriptors from backend /schema."""
     address = f"{base_url}{SCHEMA_ENDPOINT}"
@@ -182,7 +188,7 @@ def fetch_github_repos(bridge_url: str) -> tuple[bool, dict[str, Any] | str]:
     """GET authenticated user's GitHub repositories via the host AI Bridge."""
     address = f"{bridge_url.rstrip('/')}/github/repos"
     try:
-        response = requests.get(address, timeout=20)
+        response = requests.get(address, headers=bridge_headers(), timeout=20)
     except requests.ConnectionError:
         return (
             False,
@@ -229,7 +235,9 @@ def push_to_github(
         payload["pipeline"] = [dict(s) for s in pipeline]
 
     try:
-        response = requests.post(address, json=payload, timeout=45)
+        response = requests.post(
+            address, json=payload, headers=bridge_headers(), timeout=45
+        )
     except requests.ConnectionError:
         return (
             False,

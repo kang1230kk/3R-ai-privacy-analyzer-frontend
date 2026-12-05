@@ -163,6 +163,7 @@ def test_plan_offline_custom_code_na_column_prepend_and_script():
 
 def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
     """Bridge client forwards selected model, validates ops/commands, and handles errors."""
+    monkeypatch.setenv("AI_BRIDGE_TOKEN", "secret")
     ctx = build_blind_ai_context(
         SAMPLE_META, [], DEFAULT_STEP_CATALOG, "add trim whitespace"
     )
@@ -177,9 +178,10 @@ def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
     }
     captured = {}
 
-    def fake_post(url, json, timeout):
+    def fake_post(url, json, headers, timeout):
         captured["url"] = url
         captured["json"] = json
+        captured["headers"] = headers
         return mock_ok
 
     monkeypatch.setattr(requests, "post", fake_post)
@@ -191,6 +193,7 @@ def test_plan_with_bridge_validates_and_handles_errors(monkeypatch):
     assert cmd == {"label": "查看前5筆", "code": "df.head(5)"}
     assert "清除前後空白" in thinking
     assert captured["json"]["model"] == "opus"
+    assert captured["headers"] == {"X-Bridge-Token": "secret"}
     assert "trim_whitespace" in reply
 
     mock_bad_op = Mock()
