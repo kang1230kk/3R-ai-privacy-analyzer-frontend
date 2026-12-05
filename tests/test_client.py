@@ -28,6 +28,7 @@ def test_fetch_schema_success_and_failure(monkeypatch):
     mock_ok.json.return_value = {
         "parameters": [{"name": "drop_duplicates", "type": "bool"}],
         "step_catalog": [{"op": "trim_whitespace"}],
+        "dataset": {"required_columns": ["department", "billing_amount"]},
     }
     monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_ok)
 
@@ -35,6 +36,7 @@ def test_fetch_schema_success_and_failure(monkeypatch):
     assert ok is True
     assert body["parameters"] == [{"name": "drop_duplicates", "type": "bool"}]
     assert body["step_catalog"] == [{"op": "trim_whitespace"}]
+    assert body["dataset"]["required_columns"] == ["department", "billing_amount"]
 
     def raise_conn(*args, **kwargs):
         raise requests.ConnectionError("refused")
@@ -45,48 +47,44 @@ def test_fetch_schema_success_and_failure(monkeypatch):
     assert "Could not connect" in msg
 
 
-def test_send_forwards_pipeline_and_params(monkeypatch):
-    """send serializes composable pipeline JSON and optional query params."""
+def test_send_posts_only_the_file_to_predict(monkeypatch):
+    """send posts the CSV to /predict with no cleaning parameters."""
     mock_response = Mock()
     mock_response.ok = True
     mock_response.json.return_value = {"metadata": {"n_rows_after": 10}}
 
     captured = {}
 
-    def fake_post(url, files, params, timeout):
+    def fake_post(url, files, timeout):
         captured["url"] = url
         captured["files"] = files
-        captured["params"] = params
         captured["timeout"] = timeout
         return mock_response
 
     monkeypatch.setattr(requests, "post", fake_post)
 
-    pipeline = [{"op": "trim_whitespace"}, {"op": "drop_duplicates"}]
-    ok, body = client.send(
-        "http://backend:8000",
-        "dirty.csv",
-        b"a,b\n1,2\n",
-        pipeline=pipeline,
-    )
+    ok, body = client.send("http://backend:8000", "dirty.csv", b"a,b\n1,2\n")
 
     assert ok is True
     assert body == {"metadata": {"n_rows_after": 10}}
     assert captured["url"] == "http://backend:8000/predict"
-    assert json.loads(captured["params"]["pipeline"]) == pipeline
+    assert captured["files"] == {"file": ("dirty.csv", b"a,b\n1,2\n", "text/csv")}
 
 
 def test_send_handles_422_and_network_errors(monkeypatch):
-    """HTTP 422 and network errors return clear messages without crashing."""
+    """HTTP 422 shows the backend's detail; network errors do not crash."""
     mock_response = Mock()
     mock_response.ok = False
     mock_response.status_code = 422
-    mock_response.json.return_value = {"detail": "bad.csv: CSV is empty"}
+    mock_response.json.return_value = {
+        "detail": "bad.csv: Missing required column(s): bmi"
+    }
     monkeypatch.setattr(requests, "post", lambda *args, **kwargs: mock_response)
 
     ok, message = client.send("http://backend:8000", "bad.csv", b"")
     assert ok is False
     assert "422" in message
+    assert "Missing required column(s): bmi" in message
 
     def raise_conn(*args, **kwargs):
         raise requests.ConnectionError("refused")
@@ -94,7 +92,7 @@ def test_send_handles_422_and_network_errors(monkeypatch):
     monkeypatch.setattr(requests, "post", raise_conn)
     ok, message = client.send("http://backend:8000", "a.csv", b"a,b\n1,2\n")
     assert ok is False
-    assert "Could not connect" in message
+    assert "無法連線至後端" in message
 
     def raise_timeout(*args, **kwargs):
         raise requests.Timeout("timed out")
@@ -102,7 +100,7 @@ def test_send_handles_422_and_network_errors(monkeypatch):
     monkeypatch.setattr(requests, "post", raise_timeout)
     ok, message = client.send("http://backend:8000", "a.csv", b"a,b\n1,2\n")
     assert ok is False
-    assert "did not respond" in message
+    assert "未回應" in message
 
 
 def test_execute_forwards_pipeline_and_code(monkeypatch):

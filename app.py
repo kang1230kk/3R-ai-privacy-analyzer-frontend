@@ -1,4 +1,4 @@
-"""Entry point: register the minimalist Data Cleaning Studio and Data View pages."""
+"""Entry point: the Clean page (POST /predict) and the exploration studio pages."""
 
 import streamlit as st
 
@@ -10,11 +10,17 @@ st.set_page_config(
 st.navigation(
     [
         st.Page(
+            "views/clean.py",
+            title="正式清理",
+            icon=":material/cleaning_services:",
+            url_path="clean",
+            default=True,
+        ),
+        st.Page(
             "views/data_view.py",
             title="資料檢視",
             icon=":material/table_view:",
             url_path="data",
-            default=True,
         ),
         st.Page(
             "views/results.py",
