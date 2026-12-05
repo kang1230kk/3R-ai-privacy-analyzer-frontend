@@ -125,7 +125,7 @@ def test_health_needs_no_token(bridge):
 @pytest.mark.parametrize("token", [None, "", "wrong-token"])
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("post", "/plan"), ("post", "/github/pr"), ("get", "/github/repos")],
+    [("post", "/plan"), ("post", "/github/pr"), ("get", "/anything")],
 )
 def test_missing_or_wrong_token_returns_401(bridge, method, path, token):
     """Every request except /health needs the right X-Bridge-Token."""

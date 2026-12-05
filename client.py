@@ -11,6 +11,8 @@ import requests
 ENDPOINT = "/predict"
 EXECUTE_ENDPOINT = "/execute"
 SCHEMA_ENDPOINT = "/schema"
+EXPORT_ENDPOINT = "/export"
+DEFAULT_PIPELINE_REPO = "kang1230kk/3R-ai-privacy-analyzer-backend"
 TIMEOUT_SECONDS = 30
 
 
@@ -152,59 +154,84 @@ def execute(
     return True, body
 
 
-def fetch_github_repos(bridge_url: str) -> tuple[bool, dict[str, Any] | str]:
-    """GET authenticated user's GitHub repositories via the host AI Bridge."""
-    address = f"{bridge_url.rstrip('/')}/github/repos"
-    try:
-        response = requests.get(address, headers=bridge_headers(), timeout=20)
-    except requests.ConnectionError:
-        return (
-            False,
-            f"無法連線至本機 Bridge（{address}）。請確認本機已啟動 `python ai_bridge.py`。",
-        )
-    except requests.Timeout:
-        return False, f"讀取 GitHub 儲存庫清單逾時（{address}）。"
+def pipeline_repo() -> str:
+    """Return the repository that finalised pipelines are proposed to."""
+    return os.environ.get("PIPELINE_REPO", DEFAULT_PIPELINE_REPO).strip()
 
+
+def _response_body(
+    response: requests.Response, source: str, failure: str
+) -> tuple[bool, dict[str, Any] | str]:
+    """Return (True, JSON body), or (False, a message with the server's detail)."""
     try:
         body = response.json()
     except requests.exceptions.JSONDecodeError:
-        return False, f"本機 Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。"
-
+        return False, f"{source}回傳非 JSON 回應（HTTP {response.status_code}）。"
     if not response.ok or not isinstance(body, dict):
         detail = body.get("detail", body) if isinstance(body, dict) else body
-        return False, f"無法讀取 GitHub 儲存庫（HTTP {response.status_code}）：{detail}"
+        return False, f"{failure}（HTTP {response.status_code}）：{detail}"
     return True, body
 
 
-def push_to_github(
+def export_pipeline(
+    base_url: str,
+    name: str,
+    content: bytes,
+    pipeline: list[dict[str, Any]],
+    group_column: str,
+    value_column: str,
+) -> tuple[bool, dict[str, Any] | str]:
+    """POST the studio's CSV and pipeline to backend /export.
+
+    On success the body is {"files": [{"path", "content"}]}: generated code
+    and column names only. The backend checks the steps on the CSV first.
+    """
+    address = f"{base_url}{EXPORT_ENDPOINT}"
+    try:
+        response = requests.post(
+            address,
+            files={"file": (name, content, "text/csv")},
+            data={
+                "pipeline": json.dumps(pipeline, ensure_ascii=False),
+                "group_column": group_column,
+                "value_column": value_column,
+            },
+            timeout=TIMEOUT_SECONDS,
+        )
+    except requests.ConnectionError:
+        return False, f"無法連線至後端（{address}），請確認後端服務是否正常運行。"
+    except requests.Timeout:
+        return False, f"後端（{address}）超過 {TIMEOUT_SECONDS} 秒未回應。"
+
+    ok, body = _response_body(response, "後端", "後端無法定稿這個流程")
+    if ok and not isinstance(body.get("files"), list):
+        return False, "後端 /export 回應缺少 files。"
+    return ok, body
+
+
+def open_pipeline_pr(
     bridge_url: str,
     *,
     repo: str,
     branch: str,
-    file_path: str,
     commit_message: str,
-    script: str,
-    pipeline: list[dict[str, Any]] | None = None,
-    include_pipeline_json: bool = False,
-    create_pr: bool = False,
+    files: list[dict[str, str]],
 ) -> tuple[bool, dict[str, Any] | str]:
-    """POST cleaning script only (0 raw data) to host Bridge /github/push."""
-    address = f"{bridge_url.rstrip('/')}/github/push"
-    payload: dict[str, Any] = {
+    """Send the files from /export, unchanged, to the bridge's POST /github/pr.
+
+    The bridge commits them to a new branch in one commit and opens a pull
+    request; it returns {"pr_url", "branch", "commit_url"}.
+    """
+    address = f"{bridge_url.rstrip('/')}/github/pr"
+    payload = {
         "repo": repo.strip(),
         "branch": branch.strip(),
-        "file_path": file_path.strip(),
         "commit_message": commit_message.strip(),
-        "script": script,
-        "include_pipeline_json": bool(include_pipeline_json),
-        "create_pr": bool(create_pr),
+        "files": files,
     }
-    if include_pipeline_json and pipeline is not None:
-        payload["pipeline"] = [dict(s) for s in pipeline]
-
     try:
         response = requests.post(
-            address, json=payload, headers=bridge_headers(), timeout=45
+            address, json=payload, headers=bridge_headers(), timeout=90
         )
     except requests.ConnectionError:
         return (
@@ -212,14 +239,6 @@ def push_to_github(
             f"無法連線至本機 Bridge（{address}）。請確認本機已啟動 `python ai_bridge.py`。",
         )
     except requests.Timeout:
-        return False, f"推送至 GitHub 逾時（{address}）。"
+        return False, f"開立 Pull Request 逾時（{address}）。"
 
-    try:
-        body = response.json()
-    except requests.exceptions.JSONDecodeError:
-        return False, f"本機 Bridge 回傳非 JSON 格式（HTTP {response.status_code}）。"
-
-    if not response.ok or not isinstance(body, dict):
-        detail = body.get("detail", body) if isinstance(body, dict) else body
-        return False, f"推送至 GitHub 失敗（HTTP {response.status_code}）：{detail}"
-    return True, body
+    return _response_body(response, "本機 Bridge ", "開立 Pull Request 失敗")

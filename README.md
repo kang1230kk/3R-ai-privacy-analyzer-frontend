@@ -36,8 +36,18 @@ Give the frontend the same `AI_BRIDGE_TOKEN` (in Compose, put it in the backend 
 | `AI_BRIDGE_PORT` | `8090` | Listen port. |
 | `AI_BRIDGE_ALLOWED_REPOS` | `kang1230kk/3R-ai-privacy-analyzer-backend` | Comma-separated repositories the bridge may open pull requests in. |
 | `AI_BRIDGE_URL` (frontend) | `http://host.docker.internal:8090` | Where the frontend finds the bridge. |
+| `PIPELINE_REPO` (frontend) | `kang1230kk/3R-ai-privacy-analyzer-backend` | Repository the studio proposes finalised pipelines to. It must also be in `AI_BRIDGE_ALLOWED_REPOS`. |
 
 `POST /github/pr` takes `{repo, branch, commit_message, files}`, where `files` is the list the backend's `POST /export` returns. It commits all files to a new branch in one commit and opens a pull request with a review checklist; it returns `{pr_url, branch, commit_url}`. It returns HTTP `400` and writes nothing to GitHub when the repository is not allowed, a path is not one of `clean_data.pipeline.json`, `src/ai_privacy_analyzer/dataset.py`, `src/ai_privacy_analyzer/pipeline_steps.py`, or the branch is the default branch or already exists. It never pushes to the default branch.
+
+## Finalising a pipeline (定稿並開 PR)
+
+When the steps in the studio are ready, click **定稿並開 PR** on the 清理流程圖 page:
+
+1. Choose the group column and the value column for the result table, and a branch name (not `main`).
+2. **預覽產生的程式碼** sends the CSV, steps, and columns to the backend's `POST /export`. The backend runs the steps on the CSV; if one fails, the dialog shows the error. Otherwise it shows the three generated files: `clean_data.pipeline.json`, `dataset.py`, and `pipeline_steps.py`.
+3. **開 PR** sends those files, unchanged, to the bridge's `POST /github/pr`, which opens a pull request in `PIPELINE_REPO`. No data rows are sent.
+4. A teammate reviews the pull request and CI checks it. After it is merged, run `git pull` and `docker compose up --build` in the backend repo; the 正式清理 page then uses the new steps.
 
 ## Local Testing & Docker Build
 

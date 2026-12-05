@@ -3,6 +3,7 @@
 import json
 from unittest.mock import Mock
 
+import pytest
 import requests
 
 import client
@@ -136,52 +137,126 @@ def test_execute_forwards_pipeline_and_code(monkeypatch):
     assert captured["data"]["code"] == "df.head(5)"
 
 
-def test_github_repos_and_push_client(monkeypatch):
-    """GitHub bridge helpers list repos and push code-only payloads safely."""
-    monkeypatch.setenv("AI_BRIDGE_TOKEN", "secret")
-    mock_get = Mock()
-    mock_get.ok = True
-    mock_get.json.return_value = {
-        "ok": True,
-        "user": "tester",
-        "repos": [{"name": "tester/demo", "default_branch": "main", "is_private": False}],
-    }
-    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: mock_get)
-    ok_r, repos_body = client.fetch_github_repos("http://host.docker.internal:8090")
-    assert ok_r is True
-    assert repos_body["repos"][0]["name"] == "tester/demo"
+EXPORTED_FILES = [
+    {"path": "clean_data.pipeline.json", "content": "{}\n"},
+    {"path": "src/ai_privacy_analyzer/dataset.py", "content": "X = 1\n"},
+    {"path": "src/ai_privacy_analyzer/pipeline_steps.py", "content": "STEPS = ()\n"},
+]
 
+
+def _response(status, body):
+    mock = Mock()
+    mock.ok = status < 400
+    mock.status_code = status
+    mock.json.return_value = body
+    return mock
+
+
+def test_pipeline_repo_defaults_to_backend(monkeypatch):
+    """Finalised pipelines go to the backend repo unless PIPELINE_REPO says otherwise."""
+    monkeypatch.delenv("PIPELINE_REPO", raising=False)
+    assert client.pipeline_repo() == "kang1230kk/3R-ai-privacy-analyzer-backend"
+    monkeypatch.setenv("PIPELINE_REPO", " team/other ")
+    assert client.pipeline_repo() == "team/other"
+
+
+def test_export_pipeline_success_and_422(monkeypatch):
+    """export_pipeline sends CSV, pipeline JSON and columns; shows the 422 detail."""
     captured = {}
-    mock_post = Mock()
-    mock_post.ok = True
-    mock_post.json.return_value = {
-        "ok": True,
-        "file_url": "https://github.com/tester/demo/blob/main/clean_data.py",
-        "commit_url": "https://github.com/tester/demo/commit/abc123",
-    }
 
-    def fake_post(url, json, headers, timeout):
-        captured["url"] = url
-        captured["json"] = json
-        captured["headers"] = headers
-        return mock_post
+    def fake_post(url, files, data, timeout):
+        captured.update(url=url, files=files, data=data)
+        return _response(200, {"files": EXPORTED_FILES})
 
     monkeypatch.setattr(requests, "post", fake_post)
-    ok_p, push_body = client.push_to_github(
-        "http://host.docker.internal:8090",
-        repo="tester/demo",
-        branch="feat/clean",
-        file_path="clean_data.py",
-        commit_message="feat: add cleaning script",
-        script="def clean_data(df):\n    return df",
-        pipeline=[{"op": "custom_code", "title": "t", "description": "d", "code": "df = df"}],
-        include_pipeline_json=True,
-        create_pr=True,
+    pipeline = [{"op": "custom_code", "title": "去重", "code": "df = df.drop_duplicates()"}]
+    ok, body = client.export_pipeline(
+        "http://backend:8000", "h.csv", b"a,b\n1,2\n", pipeline, "a", "b"
     )
-    assert ok_p is True
-    assert push_body["file_url"].endswith("clean_data.py")
-    assert captured["url"] == "http://host.docker.internal:8090/github/push"
+    assert ok is True
+    assert body["files"] == EXPORTED_FILES
+    assert captured["url"] == "http://backend:8000/export"
+    assert captured["files"]["file"] == ("h.csv", b"a,b\n1,2\n", "text/csv")
+    assert json.loads(captured["data"]["pipeline"]) == pipeline
+    assert captured["data"]["group_column"] == "a"
+    assert captured["data"]["value_column"] == "b"
+
+    detail = "Step 1 (去重) failed on this CSV: KeyError: 'x'"
+    monkeypatch.setattr(
+        requests, "post", lambda *a, **k: _response(422, {"detail": detail})
+    )
+    ok, message = client.export_pipeline("http://backend:8000", "h.csv", b"", [], "a", "b")
+    assert ok is False
+    assert "HTTP 422" in message and detail in message
+
+
+def test_export_pipeline_connection_error(monkeypatch):
+    """A backend that cannot be reached gives a readable message."""
+
+    def raise_conn(*args, **kwargs):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "post", raise_conn)
+    ok, message = client.export_pipeline("http://backend:8000", "h.csv", b"", [], "a", "b")
+    assert ok is False
+    assert "無法連線至後端" in message
+
+
+def test_open_pipeline_pr_sends_files_unchanged_with_token(monkeypatch):
+    """open_pipeline_pr forwards /export's files as-is, with X-Bridge-Token."""
+    monkeypatch.setenv("AI_BRIDGE_TOKEN", "secret")
+    captured = {}
+    result = {"ok": True, "pr_url": "https://github.com/o/r/pull/7", "branch": "p/x", "commit_url": "c"}
+
+    def fake_post(url, json, headers, timeout):
+        captured.update(url=url, json=json, headers=headers)
+        return _response(200, result)
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    ok, body = client.open_pipeline_pr(
+        "http://host.docker.internal:8090/",
+        repo="o/r",
+        branch=" p/x ",
+        commit_message="feat: update",
+        files=EXPORTED_FILES,
+    )
+    assert ok is True
+    assert body["pr_url"] == "https://github.com/o/r/pull/7"
+    assert captured["url"] == "http://host.docker.internal:8090/github/pr"
     assert captured["headers"] == {"X-Bridge-Token": "secret"}
-    assert captured["json"]["create_pr"] is True
-    assert captured["json"]["include_pipeline_json"] is True
-    assert "csv" not in captured["json"]
+    assert captured["json"] == {
+        "repo": "o/r",
+        "branch": "p/x",
+        "commit_message": "feat: update",
+        "files": EXPORTED_FILES,
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [(400, "分支 `p/x` 已存在"), (401, "Missing or wrong X-Bridge-Token header.")],
+)
+def test_open_pipeline_pr_shows_bridge_errors(monkeypatch, status, detail):
+    """Bridge refusals are shown with their status and detail."""
+    monkeypatch.setattr(
+        requests, "post", lambda *a, **k: _response(status, {"detail": detail})
+    )
+    ok, message = client.open_pipeline_pr(
+        "http://b:8090", repo="o/r", branch="p/x", commit_message="m", files=[]
+    )
+    assert ok is False
+    assert f"HTTP {status}" in message and detail in message
+
+
+def test_open_pipeline_pr_connection_error(monkeypatch):
+    """A bridge that is not running gives a hint to start it."""
+
+    def raise_conn(*args, **kwargs):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(requests, "post", raise_conn)
+    ok, message = client.open_pipeline_pr(
+        "http://b:8090", repo="o/r", branch="p/x", commit_message="m", files=[]
+    )
+    assert ok is False
+    assert "python ai_bridge.py" in message
