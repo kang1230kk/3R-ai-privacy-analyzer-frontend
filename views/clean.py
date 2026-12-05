@@ -2,6 +2,8 @@
 
 This page only displays what the backend returns. All cleaning happens in the
 backend package, so the page, the CLI, and the API give the same answer.
+Before any upload, it shows the cleaning flow from GET /schema; after
+cleaning, it offers the cleaned rows from POST /clean-csv as a download.
 """
 
 from __future__ import annotations
@@ -9,7 +11,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from client import backend_url, fetch_schema, send
+from client import backend_url, download_cleaned_csv, fetch_schema, send
 from transform import group_summary_rows, group_totals
 from views.flowchart import render_interactive_flowchart
 
@@ -24,18 +26,58 @@ FALLBACK_COLUMNS = [
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _expected_columns(base_url: str) -> list[str]:
-    """Read the expected input columns from GET /schema, with a fixed fallback."""
+def _schema(base_url: str) -> dict:
+    """Read GET /schema; an empty dict if the backend cannot be reached."""
     ok, body = fetch_schema(base_url)
-    if ok and isinstance(body, dict):
-        columns = (body.get("dataset") or {}).get("required_columns")
-        if columns:
-            return [str(col) for col in columns]
-    return FALLBACK_COLUMNS
+    return body if ok and isinstance(body, dict) else {}
+
+
+def _expected_columns(schema: dict) -> list[str]:
+    """The expected input columns from GET /schema, with a fixed fallback."""
+    columns = (schema.get("dataset") or {}).get("required_columns")
+    return [str(col) for col in columns] if columns else FALLBACK_COLUMNS
+
+
+def _planned_steps(schema: dict) -> list[dict]:
+    """The cleaning flow before any upload: the input box, then each step, no counts."""
+    steps = schema.get("pipeline_steps") or []
+    if not steps:
+        return []
+    first = {
+        "title": "原始資料輸入",
+        "description": "上傳的 CSV 需要這些欄位（順序不限）："
+        + "、".join(_expected_columns(schema)),
+    }
+    return [first] + [dict(step) for step in steps]
+
+
+def _render_flowchart(steps: list[dict], caption: str) -> None:
+    """Show the step flowchart with the full script."""
+    st.subheader("清理流程")
+    st.caption(caption)
+    full_script = "\n\n".join(
+        str(step.get("code") or "") for step in steps if step.get("code")
+    )
+    render_interactive_flowchart(steps, full_script)
+
+
+def _render_download() -> None:
+    """Offer the cleaned rows from POST /clean-csv as a CSV download."""
+    data = st.session_state.get("clean_download")
+    if isinstance(data, bytes):
+        st.download_button(
+            "下載清理後的資料（CSV）",
+            data=data,
+            file_name=st.session_state.get("clean_download_name", "cleaned.csv"),
+            mime="text/csv",
+            icon=":material/download:",
+        )
+    elif data:
+        st.warning(str(data))
 
 
 def _render_result(result: dict) -> None:
-    """Show metrics, the result table, a bar chart, and the step flowchart."""
+    """Show metrics, the result table, and a bar chart."""
     meta = result.get("metadata") or {}
     m1, m2, m3 = st.columns(3)
     m1.metric("清理前筆數", meta.get("n_rows_before"))
@@ -59,14 +101,6 @@ def _render_result(result: dict) -> None:
         st.subheader(f"各 {group_column} 的 {value_column} 總和")
         st.bar_chart(pd.DataFrame(totals), x=group_column, y="總和")
 
-    steps = result.get("flowchart_steps") or []
-    if steps:
-        st.subheader("清理流程")
-        full_script = "\n\n".join(
-            str(step.get("code") or "") for step in steps if step.get("code")
-        )
-        render_interactive_flowchart(steps, full_script)
-
 
 st.title("正式清理")
 st.markdown(
@@ -76,22 +110,45 @@ st.markdown(
 )
 
 address = backend_url()
-st.caption("CSV 需要這些欄位（順序不限）：" + "、".join(_expected_columns(address)))
+schema = _schema(address)
+st.caption("CSV 需要這些欄位（順序不限）：" + "、".join(_expected_columns(schema)))
 
 upload = st.file_uploader("選擇 CSV 檔案", type=["csv"], key="clean_upload")
 if st.button("開始清理", type="primary", disabled=upload is None) and upload:
     with st.spinner("後端清理中..."):
         ok, body = send(address, upload.name, upload.getvalue())
+        if ok and isinstance(body, dict):
+            _, cleaned, download_name = download_cleaned_csv(
+                address, upload.name, upload.getvalue()
+            )
     if ok and isinstance(body, dict):
         st.session_state["clean_result"] = body
         st.session_state["clean_file_name"] = upload.name
+        st.session_state["clean_download"] = cleaned
+        st.session_state["clean_download_name"] = download_name
         st.session_state.pop("clean_error", None)
     else:
-        st.session_state.pop("clean_result", None)
+        for key in ("clean_result", "clean_download", "clean_download_name"):
+            st.session_state.pop(key, None)
         st.session_state["clean_error"] = str(body)
 
+result = st.session_state.get("clean_result")
 if st.session_state.get("clean_error"):
     st.error(st.session_state["clean_error"])
-elif st.session_state.get("clean_result"):
+elif result:
     st.caption(f"檔案：{st.session_state.get('clean_file_name', '')}")
-    _render_result(st.session_state["clean_result"])
+    _render_download()
+    _render_result(result)
+
+ran_steps = (result or {}).get("flowchart_steps") or []
+if ran_steps and not st.session_state.get("clean_error"):
+    _render_flowchart(ran_steps, "每一步實際刪了幾筆。點「原始程式碼」可展開每一步的程式。")
+else:
+    planned = _planned_steps(schema)
+    if planned:
+        _render_flowchart(
+            planned,
+            "後端會依序執行這些步驟。上傳 CSV 並開始清理後，會顯示每一步刪了幾筆。",
+        )
+    else:
+        st.info("無法從後端讀取清理流程。請確認後端已啟動，且版本支援 GET /schema 的 pipeline_steps。")
