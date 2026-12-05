@@ -7,6 +7,8 @@ from typing import Any
 
 import requests
 
+from client import bridge_headers
+
 MODEL_OPTIONS: list[dict[str, str]] = [
     {"label": "內建盲測引擎（離線）", "provider": "builtin", "model": "builtin"},
     {"label": "Claude Fable 5.2", "provider": "claude", "model": "fable"},
@@ -263,7 +265,9 @@ def plan_with_bridge_full(
     address = f"{bridge_url.rstrip('/')}/plan"
     payload = {**blind_context, "model": model}
     try:
-        response = requests.post(address, json=payload, timeout=60)
+        response = requests.post(
+            address, json=payload, headers=bridge_headers(), timeout=60
+        )
     except requests.ConnectionError:
         return (
             False,

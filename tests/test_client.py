@@ -138,6 +138,7 @@ def test_execute_forwards_pipeline_and_code(monkeypatch):
 
 def test_github_repos_and_push_client(monkeypatch):
     """GitHub bridge helpers list repos and push code-only payloads safely."""
+    monkeypatch.setenv("AI_BRIDGE_TOKEN", "secret")
     mock_get = Mock()
     mock_get.ok = True
     mock_get.json.return_value = {
@@ -159,9 +160,10 @@ def test_github_repos_and_push_client(monkeypatch):
         "commit_url": "https://github.com/tester/demo/commit/abc123",
     }
 
-    def fake_post(url, json, timeout):
+    def fake_post(url, json, headers, timeout):
         captured["url"] = url
         captured["json"] = json
+        captured["headers"] = headers
         return mock_post
 
     monkeypatch.setattr(requests, "post", fake_post)
@@ -179,6 +181,7 @@ def test_github_repos_and_push_client(monkeypatch):
     assert ok_p is True
     assert push_body["file_url"].endswith("clean_data.py")
     assert captured["url"] == "http://host.docker.internal:8090/github/push"
+    assert captured["headers"] == {"X-Bridge-Token": "secret"}
     assert captured["json"]["create_pr"] is True
     assert captured["json"]["include_pipeline_json"] is True
     assert "csv" not in captured["json"]
