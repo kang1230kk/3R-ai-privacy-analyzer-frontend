@@ -189,35 +189,6 @@ def _run_gh(args: list[str], *, stdin_text: str | None = None, timeout: int = 30
     )
 
 
-def _list_github_repos() -> dict:
-    proc = _run_gh(
-        ["repo", "list", "--limit", "40", "--json", "nameWithOwner,defaultBranchRef,isPrivate"],
-        timeout=20,
-    )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "gh repo list failed").strip()
-        raise RuntimeError(f"無法讀取 GitHub 儲存庫清單（請確認本機已執行 `gh auth login`）：{err}")
-    raw_items = json.loads(proc.stdout or "[]")
-    repos = []
-    allowed = _allowed_repos()
-    for item in raw_items:
-        name = str(item.get("nameWithOwner") or "").strip()
-        if name not in allowed:
-            continue
-        branch_ref = item.get("defaultBranchRef") or {}
-        default_branch = str(branch_ref.get("name") or "main")
-        repos.append(
-            {
-                "name": name,
-                "default_branch": default_branch,
-                "is_private": bool(item.get("isPrivate", False)),
-            }
-        )
-    user_proc = _run_gh(["api", "user", "--jq", ".login"], timeout=10)
-    user = user_proc.stdout.strip() if user_proc.returncode == 0 else ""
-    return {"ok": True, "user": user, "repos": repos}
-
-
 def _gh_error(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
     return (proc.stderr or proc.stdout or fallback).strip()
 
@@ -353,7 +324,7 @@ def _open_pipeline_pr(payload: dict) -> dict:
 
 
 class BlindBridgeHandler(BaseHTTPRequestHandler):
-    """HTTP request handler for /health, /plan, /github/repos, and /github/pr."""
+    """HTTP request handler for /health, /plan, and /github/pr."""
 
     def _send_json(self, status: int, body: dict) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -396,12 +367,6 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
             )
             return
         if not self._authorized():
-            return
-        if self.path == "/github/repos":
-            try:
-                self._send_json(200, _list_github_repos())
-            except Exception as error:  # noqa: BLE001
-                self._send_json(502, {"detail": str(error)})
             return
         self._send_json(404, {"detail": "Not found"})
 

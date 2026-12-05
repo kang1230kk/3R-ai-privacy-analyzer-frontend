@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime
+import io
+import json
+import re
+from datetime import date, datetime
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 
-from client import ai_bridge_url, fetch_github_repos, push_to_github
+from client import ai_bridge_url, backend_url, export_pipeline, open_pipeline_pr, pipeline_repo
 from planner import build_end_to_end_script
 from session_store import (
     apply_snapshot_to_session_state,
@@ -26,9 +30,6 @@ from views.chat_panel import (
     studio_columns,
 )
 from views.flowchart import render_interactive_flowchart
-
-_CUSTOM_REPO_OPTION = "手動輸入其他 Repository..."
-
 
 @st.dialog("工作階段管理")
 def _session_manager_dialog(has_data: bool) -> None:
@@ -140,120 +141,110 @@ def _session_manager_dialog(has_data: bool) -> None:
                 st.error(str(error))
 
 
-@st.dialog("Push 清理程式碼至 GitHub")
-def _github_push_dialog(full_script: str, pipeline: list[dict]) -> None:
-    """Modal dialog to push the end-to-end cleaning script to GitHub (0 raw data)."""
-    if "gh_repos_cache" not in st.session_state:
-        with st.spinner("正在讀取 GitHub 儲存庫清單..."):
-            ok, data = fetch_github_repos(ai_bridge_url())
-        if ok and isinstance(data, dict):
-            st.session_state["gh_repos_cache"] = data.get("repos") or []
-            st.session_state["gh_repos_error"] = None
-        else:
-            st.session_state["gh_repos_cache"] = []
-            st.session_state["gh_repos_error"] = str(data)
+def _pick_index(options: list[str], preferred: str) -> int:
+    return options.index(preferred) if preferred in options else 0
 
-    repos: list[dict] = st.session_state.get("gh_repos_cache") or []
-    repos_err = st.session_state.get("gh_repos_error")
-    if repos_err:
-        st.warning(repos_err)
 
-    repo_by_name = {r["name"]: r for r in repos if r.get("name")}
-    repo_names = list(repo_by_name.keys())
-    options = [*repo_names, _CUSTOM_REPO_OPTION]
+def _default_branch_name(file_name: str) -> str:
+    stem = re.sub(r"[^a-zA-Z0-9._-]+", "-", Path(file_name).stem).strip("-.") or "data"
+    return f"pipeline/{date.today().isoformat()}-{stem.lower()}"
 
-    selected_opt = st.selectbox("目標 Repository", options=options, index=0)
-    if selected_opt == _CUSTOM_REPO_OPTION:
-        target_repo = st.text_input(
-            "Repository 名稱",
-            placeholder="owner/repo-name",
-        ).strip()
-        default_branch = "main"
-    else:
-        target_repo = selected_opt
-        default_branch = str(repo_by_name[selected_opt].get("default_branch") or "main")
 
-    push_mode = st.radio(
-        "推送方式",
-        ["建立新分支（可開 PR）", f"直接推送至預設分支（{default_branch}）"],
-        horizontal=True,
+@st.dialog("定稿清理流程並開 PR", width="large")
+def _finalize_pipeline_dialog(pipeline: list[dict]) -> None:
+    """Turn the studio pipeline into package code and propose it as a pull request.
+
+    The backend's /export checks the steps on the current CSV and generates the
+    files; the bridge commits them unchanged and opens a PR. No data rows are
+    sent to GitHub.
+    """
+    csv_bytes = st.session_state["csv_bytes"]
+    file_name = str(st.session_state.get("file_name") or "data.csv")
+    frame = pd.read_csv(io.BytesIO(csv_bytes), nrows=1000)
+    columns = [str(col) for col in frame.columns]
+    numeric = [str(col) for col in frame.select_dtypes("number").columns]
+    repo = pipeline_repo()
+
+    st.caption(
+        f"把目前 {len(pipeline)} 個步驟寫成 backend 套件的程式碼，並在 `{repo}` 開一個 PR。"
+        "組員審查、CI 通過並 merge 後，正式清理頁面才會使用新流程。"
     )
-    is_new_branch = push_mode.startswith("建立新分支")
-    if is_new_branch:
-        branch = st.text_input(
-            "新分支名稱",
-            value="feat/data-cleaning-pipeline",
-            help=f"系統會自動從 `{default_branch}` 建立此新分支並推送程式碼。",
-        ).strip()
-        st.caption(f"將自動從 `{default_branch}` 開立新分支 `{branch or '...'}`")
-    else:
-        branch = default_branch
-
-    file_path = st.text_input(
-        "檔案路徑（.py）",
-        value="clean_data.py",
-        help="相對於 Repository 根目錄的路徑，例如 clean_data.py 或 pipelines/clean_data.py。",
-    ).strip()
+    left, right = st.columns(2)
+    group_column = left.selectbox(
+        "分組欄位",
+        columns,
+        index=_pick_index(columns, "department"),
+        help="結果表依這個欄位分組。",
+    )
+    if not numeric:
+        st.error("目前資料沒有數值欄位，無法選擇統計欄位。")
+        return
+    value_column = right.selectbox(
+        "統計欄位",
+        numeric,
+        index=_pick_index(numeric, "billing_amount"),
+        help="結果表統計這個欄位的總和、平均、中位數等。",
+    )
+    branch = st.text_input("分支名稱", value=_default_branch_name(file_name)).strip()
     commit_message = st.text_input(
-        "Commit 訊息",
-        value="feat: update data cleaning pipeline",
+        "Commit 訊息", value="feat: update cleaning pipeline from studio"
     ).strip()
 
-    opt_l, opt_r = st.columns(2)
-    include_json = opt_l.checkbox(
-        "同時推送流程規格檔 (.json)",
-        value=False,
-        help="額外推送一份結構化 .pipeline.json，紀錄每一步驟名稱、說明與程式碼，方便未來還原流程圖。",
-    )
-    can_pr = bool(branch) and branch != default_branch
-    create_pr = opt_r.checkbox(
-        "自動建立 Pull Request",
-        value=is_new_branch,
-        disabled=not can_pr,
-        help="選擇「建立新分支」且分支名稱不同於預設分支時，推送後自動建立 PR。",
-    )
+    # The preview belongs to the exact choices it was made from.
+    request_key = json.dumps([pipeline, group_column, value_column], ensure_ascii=False)
+    if st.session_state.get("export_request") != request_key:
+        st.session_state["export_request"] = request_key
+        st.session_state["export_files"] = None
+        st.session_state["export_error"] = None
 
-    with st.expander("檢視即將推送的程式碼", expanded=False):
-        st.code(full_script, language="python")
-    st.caption("🔒 隱私保護：僅推送上述清理程式碼，絕不上傳任何原始資料或輸出結果。")
+    if st.button("預覽產生的程式碼", icon=":material/preview:"):
+        with st.spinner("後端正在檢查步驟並產生程式碼..."):
+            ok, body = export_pipeline(
+                backend_url(), file_name, csv_bytes, pipeline, group_column, value_column
+            )
+        st.session_state["export_files"] = body["files"] if ok else None
+        st.session_state["export_error"] = None if ok else str(body)
 
-    btn_l, btn_r = st.columns([3, 1])
-    if btn_r.button("重新整理", use_container_width=True):
-        st.session_state.pop("gh_repos_cache", None)
-        st.session_state.pop("gh_repos_error", None)
-        st.rerun()
+    if st.session_state.get("export_error"):
+        st.error(st.session_state["export_error"])
+    files = st.session_state.get("export_files")
+    if not files:
+        return
 
-    if btn_l.button(
-        "確認 Push 至 GitHub",
+    tabs = st.tabs([item["path"].rsplit("/", 1)[-1] for item in files])
+    for tab, item in zip(tabs, files):
+        with tab:
+            language = "json" if item["path"].endswith(".json") else "python"
+            st.caption(item["path"])
+            st.code(item["content"], language=language)
+    st.caption("🔒 隱私保護：PR 只包含上面這些程式碼與欄位名稱，不含任何資料列。")
+
+    if branch in {"main", "master"}:
+        st.error("分支名稱不能是 main 或 master。")
+    if st.button(
+        "開 PR",
         type="primary",
-        disabled=not (target_repo and branch and file_path),
+        icon=":material/merge:",
+        disabled=not branch or branch in {"main", "master"},
         use_container_width=True,
     ):
-        with st.spinner("正在推送至 GitHub..."):
-            ok, resp = push_to_github(
+        with st.spinner("正在建立分支、commit 並開 PR..."):
+            ok, resp = open_pipeline_pr(
                 ai_bridge_url(),
-                repo=target_repo,
+                repo=repo,
                 branch=branch,
-                file_path=file_path,
-                commit_message=commit_message or "feat: update data cleaning pipeline",
-                script=full_script,
-                pipeline=pipeline,
-                include_pipeline_json=include_json,
-                create_pr=create_pr and can_pr,
+                commit_message=commit_message,
+                files=files,
             )
         if ok and isinstance(resp, dict):
-            st.success(f"已成功推送 `{resp.get('file_path')}` 至 `{resp.get('repo')}`（分支 `{resp.get('branch')}`）！")
-            links: list[str] = []
-            if resp.get("file_url"):
-                links.append(f"[檢視程式碼檔案]({resp['file_url']})")
-            if resp.get("commit_url"):
-                links.append(f"[檢視 Commit]({resp['commit_url']})")
-            if resp.get("json_file_url"):
-                links.append(f"[檢視規格檔]({resp['json_file_url']})")
-            if resp.get("pr_url"):
-                links.append(f"[檢視 Pull Request]({resp['pr_url']})")
-            if links:
-                st.markdown(" ｜ ".join(links))
+            st.success(f"已開 PR：{resp.get('pr_url')}")
+            st.markdown(
+                f"[檢視 Pull Request]({resp.get('pr_url')}) ｜ [檢視 Commit]({resp.get('commit_url')})"
+            )
+            st.info(
+                "請組員審查後再 merge；merge 後在 backend 執行 `git pull` 與 `docker compose up --build`，"
+                "正式清理頁面才會用到新流程。"
+            )
         else:
             st.error(str(resp))
 
@@ -288,13 +279,13 @@ def _render_flowchart_window(has_data: bool) -> None:
                 _session_manager_dialog(has_data)
         with top_gh:
             if st.button(
-                "Push 至 GitHub",
-                key="open_github_push_btn",
-                icon=":material/cloud_upload:",
+                "定稿並開 PR",
+                key="open_finalize_pipeline_btn",
+                icon=":material/merge:",
                 disabled=not (has_data and len(pipeline) > 0),
                 use_container_width=True,
             ):
-                _github_push_dialog(full_script, pipeline)
+                _finalize_pipeline_dialog(pipeline)
         if top_ai is not None:
             with top_ai:
                 render_reopen_chat_button()
