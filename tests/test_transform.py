@@ -1,11 +1,11 @@
 """Unit tests for pure display-formatting and SVG flowchart helpers."""
 
 from transform import (
-    DEFAULT_PARAMETER_SCHEMA,
     before_after_rows,
     build_flowchart_svg,
-    default_params_from_schema,
     flowchart_rows,
+    group_summary_rows,
+    group_totals,
     metadata_rows,
     step_summary_rows,
 )
@@ -80,13 +80,63 @@ SAMPLE_PAYLOAD = {
 }
 
 
-def test_default_params_from_schema():
-    """default_params_from_schema extracts defaults for all parameters."""
-    defaults = default_params_from_schema(DEFAULT_PARAMETER_SCHEMA)
-    assert defaults["drop_duplicates"] is True
-    assert defaults["max_missing_ratio"] == 0.5
-    assert defaults["iqr_multiplier"] == 1.5
-    assert defaults["min_value"] is None
+GROUP_PAYLOAD = {
+    "group_summary": {
+        "group_column": "department",
+        "value_column": "billing_amount",
+        "rows": [
+            {
+                "department": "Cardiology",
+                "n_rows": 2,
+                "count": 2,
+                "missing_count": 0,
+                "total": 4000.0,
+                "mean": 2000.0,
+                "median": 2000.0,
+                "min": 1000.0,
+                "max": 3000.0,
+            },
+            {
+                "department": "Neurology",
+                "n_rows": 1,
+                "count": 0,
+                "missing_count": 1,
+                "total": None,
+                "mean": None,
+                "median": None,
+                "min": None,
+                "max": None,
+            },
+        ],
+    }
+}
+
+
+def test_group_summary_rows_keeps_missing_values():
+    """Table rows use readable headers and keep missing statistics as None."""
+    rows = group_summary_rows(GROUP_PAYLOAD)
+    assert list(rows[0]) == [
+        "department",
+        "筆數",
+        "有值筆數",
+        "缺值筆數",
+        "總和",
+        "平均",
+        "中位數",
+        "最小",
+        "最大",
+    ]
+    assert rows[0]["department"] == "Cardiology"
+    assert rows[0]["總和"] == 4000.0
+    assert rows[1]["缺值筆數"] == 1
+    assert rows[1]["總和"] is None
+    assert rows[1]["平均"] is None
+
+
+def test_group_totals_skips_missing_and_keeps_order():
+    """Chart data skips groups without a total and keeps the backend's order."""
+    assert group_totals(GROUP_PAYLOAD) == [{"department": "Cardiology", "總和": 4000.0}]
+    assert not group_totals({})
 
 
 def test_metadata_flowchart_and_step_summary_helpers():

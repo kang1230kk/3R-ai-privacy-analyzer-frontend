@@ -5,61 +5,40 @@ from __future__ import annotations
 import html
 from typing import Any
 
-DEFAULT_PARAMETER_SCHEMA: list[dict[str, Any]] = [
-    {
-        "name": "drop_duplicates",
-        "label": "Drop duplicate rows",
-        "type": "bool",
-        "default": True,
-        "help": "Remove exact duplicate rows before missing-ratio filtering.",
-    },
-    {
-        "name": "max_missing_ratio",
-        "label": "Max missing ratio per row",
-        "type": "slider",
-        "min": 0.0,
-        "max": 1.0,
-        "step": 0.05,
-        "default": 0.5,
-        "help": "Drop rows whose missing-column fraction exceeds this limit.",
-    },
-    {
-        "name": "iqr_multiplier",
-        "label": "IQR outlier multiplier",
-        "type": "slider",
-        "min": 0.5,
-        "max": 5.0,
-        "step": 0.1,
-        "default": 1.5,
-        "help": "Keep non-null target values within [Q1 - k*IQR, Q3 + k*IQR].",
-    },
-    {
-        "name": "min_value",
-        "label": "Min value bound (optional)",
-        "type": "number",
-        "default": None,
-        "help": "Optional lower bound on the target column.",
-    },
-    {
-        "name": "max_value",
-        "label": "Max value bound (optional)",
-        "type": "number",
-        "default": None,
-        "help": "Optional upper bound on the target column.",
-    },
-    {
-        "name": "target",
-        "label": "Target numeric column (optional)",
-        "type": "text",
-        "default": None,
-        "help": "Numeric column used for outlier filtering (defaults to last numeric column).",
-    },
-]
+GROUP_SUMMARY_LABELS: dict[str, str] = {
+    "n_rows": "筆數",
+    "count": "有值筆數",
+    "missing_count": "缺值筆數",
+    "total": "總和",
+    "mean": "平均",
+    "median": "中位數",
+    "min": "最小",
+    "max": "最大",
+}
 
 
-def default_params_from_schema(schema: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build a default parameter dictionary from backend schema descriptors."""
-    return {item["name"]: item.get("default") for item in schema if "name" in item}
+def group_summary_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn group_summary into table rows with readable headers; keep None."""
+    summary = payload.get("group_summary") or {}
+    group_column = str(summary.get("group_column") or "group")
+    rows: list[dict[str, Any]] = []
+    for row in summary.get("rows") or []:
+        table_row: dict[str, Any] = {group_column: row.get(group_column)}
+        for key, label in GROUP_SUMMARY_LABELS.items():
+            table_row[label] = row.get(key)
+        rows.append(table_row)
+    return rows
+
+
+def group_totals(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return (group, total) pairs for the bar chart, skipping missing totals."""
+    summary = payload.get("group_summary") or {}
+    group_column = str(summary.get("group_column") or "group")
+    return [
+        {group_column: row.get(group_column), "總和": row["total"]}
+        for row in summary.get("rows") or []
+        if row.get("total") is not None
+    ]
 
 
 def metadata_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
