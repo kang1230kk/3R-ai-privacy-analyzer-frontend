@@ -25,6 +25,7 @@ FALLBACK_COLUMNS = [
 ]
 
 
+# 讀取後端 GET /schema（快取 60 秒），連不上就回傳空 dict。
 @st.cache_data(ttl=60, show_spinner=False)
 def _schema(base_url: str) -> dict:
     """Read GET /schema; an empty dict if the backend cannot be reached."""
@@ -32,12 +33,14 @@ def _schema(base_url: str) -> dict:
     return body if ok and isinstance(body, dict) else {}
 
 
+# 取出 CSV 需要的欄位，讀不到就用預設清單。
 def _expected_columns(schema: dict) -> list[str]:
     """The expected input columns from GET /schema, with a fixed fallback."""
     columns = (schema.get("dataset") or {}).get("required_columns")
     return [str(col) for col in columns] if columns else FALLBACK_COLUMNS
 
 
+# 上傳前要顯示的清理流程：輸入框加上每個步驟（沒有筆數）。
 def _planned_steps(schema: dict) -> list[dict]:
     """The cleaning flow before any upload: the input box, then each step, no counts."""
     steps = schema.get("pipeline_steps") or []
@@ -51,6 +54,7 @@ def _planned_steps(schema: dict) -> list[dict]:
     return [first] + [dict(step) for step in steps]
 
 
+# 畫出「清理流程」標題、說明和流程圖。
 def _render_flowchart(steps: list[dict], caption: str) -> None:
     """Show the step flowchart with the full script."""
     st.subheader("清理流程")
@@ -61,6 +65,7 @@ def _render_flowchart(steps: list[dict], caption: str) -> None:
     render_interactive_flowchart(steps, full_script)
 
 
+# 顯示「下載清理後的資料」按鈕，取不到資料時顯示警告。
 def _render_download() -> None:
     """Offer the cleaned rows from POST /clean-csv as a CSV download."""
     data = st.session_state.get("clean_download")
@@ -76,6 +81,7 @@ def _render_download() -> None:
         st.warning(str(data))
 
 
+# 顯示清理結果：筆數指標、科別摘要表、總和長條圖。
 def _render_result(result: dict) -> None:
     """Show metrics, the result table, and a bar chart."""
     meta = result.get("metadata") or {}

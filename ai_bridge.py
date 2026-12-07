@@ -67,10 +67,12 @@ BRANCH_NAME_RE = re.compile(r"^[a-zA-Z0-9._/-]{1,120}$")
 PROTECTED_BRANCHES = {"main", "master"}
 
 
+# 讀取環境變數 AI_BRIDGE_TOKEN（bridge 的共用密碼）。
 def _expected_token() -> str:
     return os.environ.get(TOKEN_ENV, "").strip()
 
 
+# 用固定時間比對請求帶來的 token 是否正確，防止猜測。
 def _token_ok(sent: str | None) -> bool:
     """Compare the request's token with AI_BRIDGE_TOKEN in constant time."""
     expected = _expected_token()
@@ -79,11 +81,13 @@ def _token_ok(sent: str | None) -> bool:
     return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
 
 
+# 讀取允許開 PR 的 repo 白名單。
 def _allowed_repos() -> set[str]:
     raw = os.environ.get("AI_BRIDGE_ALLOWED_REPOS", DEFAULT_ALLOWED_REPOS)
     return {item.strip() for item in raw.split(",") if item.strip()}
 
 
+# 組出呼叫 Claude CLI 的指令：關掉所有工具（--tools ""）和 MCP，AI 只能回答文字。
 def _claude_command(model: str | None = None) -> list[str]:
     exe = shutil.which("claude.cmd") or shutil.which("claude")
     if not exe:
@@ -96,6 +100,7 @@ def _claude_command(model: str | None = None) -> list[str]:
     return cmd
 
 
+# 組出給 AI 的指示文字：隱私規則、沙盒規則、回覆格式，再附上去識別的 context。
 def _build_prompt(payload: dict) -> str:
     prompt_context = {k: v for k, v in payload.items() if k != "model"}
     return (
@@ -145,6 +150,7 @@ def _build_prompt(payload: dict) -> str:
     )
 
 
+# 從 AI 的回覆中取出 JSON，並檢查格式（必須有 pipeline 清單）。
 def _extract_json(raw_text: str) -> dict:
     cleaned = raw_text.strip()
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
@@ -169,6 +175,7 @@ def _extract_json(raw_text: str) -> dict:
     return data
 
 
+# 找到 GitHub CLI（gh）的執行檔。
 def _gh_exe() -> str:
     exe = shutil.which("gh.exe") or shutil.which("gh")
     if not exe:
@@ -176,6 +183,7 @@ def _gh_exe() -> str:
     return exe
 
 
+# 在暫存資料夾執行一個 gh 指令。
 def _run_gh(args: list[str], *, stdin_text: str | None = None, timeout: int = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [_gh_exe(), *args],
@@ -189,10 +197,12 @@ def _run_gh(args: list[str], *, stdin_text: str | None = None, timeout: int = 30
     )
 
 
+# 取出 gh 指令的錯誤訊息。
 def _gh_error(proc: subprocess.CompletedProcess[str], fallback: str) -> str:
     return (proc.stderr or proc.stdout or fallback).strip()
 
 
+# 呼叫 gh api 並回傳 JSON 結果，失敗就丟出錯誤。
 def _gh_api_json(
     endpoint: str, *, method: str = "GET", body: dict | None = None, timeout: int = 30
 ) -> dict:
@@ -212,6 +222,7 @@ def _gh_api_json(
     return json.loads(proc.stdout or "{}")
 
 
+# 開 PR 前先檢查 repo、分支和檔案路徑都在白名單內。
 def _validate_pr_request(payload: dict) -> tuple[str, str, str, list[dict[str, str]]]:
     """Check repo, branch and files against the allowlists, before any GitHub call."""
     extra_keys = set(payload) - ALLOWED_GITHUB_PR_KEYS
@@ -259,6 +270,7 @@ def _validate_pr_request(payload: dict) -> tuple[str, str, str, list[dict[str, s
     return repo, branch, commit_message, checked
 
 
+# 查詢 GitHub 上這個分支是否已經存在。
 def _branch_exists(repo: str, branch: str) -> bool:
     proc = _run_gh(["api", f"repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"], timeout=15)
     if proc.returncode == 0:
@@ -268,6 +280,7 @@ def _branch_exists(repo: str, branch: str) -> bool:
     raise RuntimeError(f"無法確認分支 `{branch}` 是否存在：{_gh_error(proc, 'gh api failed')}")
 
 
+# 把所有檔案放進新分支的一個 commit，然後開 PR（永遠不碰 main）。
 def _open_pipeline_pr(payload: dict) -> dict:
     """Commit all files to a new branch in ONE commit and open a pull request.
 
@@ -326,6 +339,7 @@ def _open_pipeline_pr(payload: dict) -> dict:
 class BlindBridgeHandler(BaseHTTPRequestHandler):
     """HTTP request handler for /health, /plan, and /github/pr."""
 
+    # 回傳一個 JSON 格式的 HTTP 回應。
     def _send_json(self, status: int, body: dict) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -334,6 +348,7 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    # 讀取請求內容並解析成 JSON，格式錯誤就回 400。
     def _read_json_body(self) -> dict | None:
         length = int(self.headers.get("Content-Length", "0"))
         try:
@@ -346,6 +361,7 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
+    # 檢查 X-Bridge-Token 是否正確，不正確就回 401。
     def _authorized(self) -> bool:
         """Send 401 and return False unless X-Bridge-Token matches AI_BRIDGE_TOKEN."""
         if _token_ok(self.headers.get(TOKEN_HEADER)):
@@ -353,6 +369,7 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
         self._send_json(401, {"detail": f"Missing or wrong {TOKEN_HEADER} header."})
         return False
 
+    # 處理 GET：/health 不用 token，其他路徑要先驗證。
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/health":
             self._send_json(
@@ -370,6 +387,7 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"detail": "Not found"})
 
+    # 處理 POST：/plan 先過濾 context 的 key 再呼叫 AI；/github/pr 開 PR。
     def do_POST(self) -> None:  # noqa: N802
         if not self._authorized():
             return
@@ -463,6 +481,7 @@ class BlindBridgeHandler(BaseHTTPRequestHandler):
         )
 
 
+# 啟動 bridge；沒有設定 AI_BRIDGE_TOKEN 就拒絕啟動。
 def main() -> int:
     if not _expected_token():
         sys.stderr.write(

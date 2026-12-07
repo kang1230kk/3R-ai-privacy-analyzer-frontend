@@ -31,6 +31,7 @@ from views.chat_panel import (
 )
 from views.flowchart import render_interactive_flowchart
 
+# 工作階段管理對話框：存檔、讀取、刪除、匯出、匯入。
 @st.dialog("工作階段管理")
 def _session_manager_dialog(has_data: bool) -> None:
     """Modal dialog to save, load, delete, export, or import full studio sessions."""
@@ -141,15 +142,18 @@ def _session_manager_dialog(has_data: bool) -> None:
                 st.error(str(error))
 
 
+# 回傳偏好選項在清單中的位置，找不到就選第一個。
 def _pick_index(options: list[str], preferred: str) -> int:
     return options.index(preferred) if preferred in options else 0
 
 
+# 依檔名和日期產生預設的 PR 分支名稱。
 def _default_branch_name(file_name: str) -> str:
     stem = re.sub(r"[^a-zA-Z0-9._-]+", "-", Path(file_name).stem).strip("-.") or "data"
     return f"pipeline/{date.today().isoformat()}-{stem.lower()}"
 
 
+# 定稿並開 PR：預覽 /export 產生的程式碼，再透過 bridge 開 PR。
 @st.dialog("定稿清理流程並開 PR", width="large")
 def _finalize_pipeline_dialog(pipeline: list[dict]) -> None:
     """Turn the studio pipeline into package code and propose it as a pull request.
@@ -249,6 +253,7 @@ def _finalize_pipeline_dialog(pipeline: list[dict]) -> None:
             st.error(str(resp))
 
 
+# 畫出工作室的流程圖視窗。
 def _render_flowchart_window(has_data: bool) -> None:
     """Render the interactive AI-described Flowchart window inside a bordered card."""
     pipeline = st.session_state.get("pipeline") or []
@@ -297,6 +302,7 @@ def _render_flowchart_window(has_data: bool) -> None:
         render_interactive_flowchart(raw_steps, full_script)
 
 
+# 畫出 Output 視窗，顯示資料指令的執行結果（只給人看）。
 def _render_output_window(has_data: bool) -> None:
     """Render the single clean Output window for AI-executed command results."""
     with st.container(border=True):

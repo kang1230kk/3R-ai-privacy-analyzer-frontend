@@ -109,6 +109,7 @@ DEFAULT_STEP_CATALOG: list[dict[str, Any]] = [
 ]
 
 
+# 把所有清理步驟組成一個完整的 Python 清理函式（給人看和給 AI 參考）。
 def build_end_to_end_script(
     flowchart_steps: list[dict[str, Any]] | None,
     pipeline: list[dict[str, Any]] | None,
@@ -153,6 +154,7 @@ def build_end_to_end_script(
     return "\n".join(lines)
 
 
+# 隱私關鍵：只挑出欄位名稱、流程、程式碼、對話和錯誤給 AI，不含任何資料和輸出。
 def build_blind_ai_context(
     metadata: dict[str, Any],
     current_pipeline: list[dict[str, Any]],
@@ -228,6 +230,7 @@ def build_blind_ai_context(
     return ctx
 
 
+# 檢查 AI 回傳的每個步驟都是允許的操作，或附有程式碼的 custom_code。
 def validate_planned_pipeline(
     pipeline: list[dict[str, Any]], allowed_ops: set[str]
 ) -> list[dict[str, Any]]:
@@ -256,6 +259,7 @@ def validate_planned_pipeline(
     return sanitized
 
 
+# 把去識別的 context 送到 bridge 讓 AI 規劃，並檢查 AI 回傳的步驟和指令。
 def plan_with_bridge_full(
     bridge_url: str,
     blind_context: dict[str, Any],
@@ -323,6 +327,7 @@ def plan_with_bridge_full(
     return True, str(body.get("reply", "已更新流程或資料指令。")), pipeline, command, thinking
 
 
+# 舊版相容用：同上，但不回傳 AI 的思考過程。
 def plan_with_bridge(
     bridge_url: str,
     blind_context: dict[str, Any],
@@ -335,6 +340,7 @@ def plan_with_bridge(
     return ok, reply, pipeline, command
 
 
+# 離線模式：產生規劃過程的說明文字。
 def build_offline_thinking(
     blind_context: dict[str, Any],
     prev_pipeline: list[dict[str, Any]],
@@ -376,6 +382,7 @@ def build_offline_thinking(
     return "\n".join(lines)
 
 
+# 找出使用者訊息中用 @欄位名 指定的欄位。
 def _extract_mentioned_columns(
     text: str, schema: dict[str, Any]
 ) -> list[dict[str, str]]:
@@ -398,6 +405,7 @@ def _extract_mentioned_columns(
     return found
 
 
+# 從使用者訊息中找出提到的數值欄位。
 def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
     """Detect a numeric column name explicitly mentioned (prioritizing @mentions)."""
     for col in _extract_mentioned_columns(text, schema):
@@ -412,6 +420,7 @@ def _find_target_column(text: str, schema: dict[str, Any]) -> str | None:
     return None
 
 
+# 從使用者訊息中找出提到的任何欄位。
 def _find_any_column(text: str, schema: dict[str, Any]) -> str | None:
     """Detect any column name mentioned in the user message (prioritizing @mentions)."""
     mentions = _extract_mentioned_columns(text, schema)
@@ -425,6 +434,7 @@ def _find_any_column(text: str, schema: dict[str, Any]) -> str | None:
     return None
 
 
+# 從使用者訊息中找出提到的類別欄位。
 def _find_categorical_column(text: str, schema: dict[str, Any]) -> str | None:
     """Detect a categorical column name mentioned in the user message."""
     for col in _extract_mentioned_columns(text, schema):
@@ -439,11 +449,13 @@ def _find_categorical_column(text: str, schema: dict[str, Any]) -> str | None:
     return None
 
 
+# 回傳第一個欄位名稱。
 def _first_column(schema: dict[str, Any]) -> str | None:
     cols = schema.get("columns") or []
     return str(cols[0].get("name")) if cols else None
 
 
+# 回傳第一個數值欄位名稱。
 def _first_numeric_column(schema: dict[str, Any]) -> str | None:
     for col in schema.get("columns") or []:
         if col.get("role") == "numeric":
@@ -451,6 +463,7 @@ def _first_numeric_column(schema: dict[str, Any]) -> str | None:
     return None
 
 
+# 回傳第一個類別欄位名稱。
 def _first_categorical_column(schema: dict[str, Any]) -> str | None:
     for col in schema.get("columns") or []:
         if col.get("role") != "numeric":
@@ -458,6 +471,7 @@ def _first_categorical_column(schema: dict[str, Any]) -> str | None:
     return None
 
 
+# 流程中已有同類步驟就更新它，沒有就加到最後。
 def _upsert_step(
     pipeline: list[dict[str, Any]], new_step: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -471,6 +485,7 @@ def _upsert_step(
     return updated
 
 
+# 離線模式：依關鍵字產生查詢或畫圖的資料指令。
 def _plan_data_command(
     message: str,
     lower: str,
@@ -850,6 +865,7 @@ def _plan_data_command(
     return None
 
 
+# 離線模式（不呼叫 AI）：依關鍵字規則產生清理步驟和資料指令。
 def plan_offline(
     blind_context: dict[str, Any],
 ) -> tuple[str, list[dict[str, Any]], dict[str, str] | None]:

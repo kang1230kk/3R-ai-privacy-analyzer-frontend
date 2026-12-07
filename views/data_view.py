@@ -9,6 +9,7 @@ from planner import DEFAULT_STEP_CATALOG
 from views.chat_panel import inject_studio_css
 
 
+# 匯入資料的對話框：上傳 CSV，透過後端 /execute 載入並預覽。
 @st.dialog("匯入資料")
 def _import_csv_dialog() -> None:
     """Modal upload dialog triggered by the standalone import button."""
