@@ -56,3 +56,5 @@ pip install -r requirements-test.txt
 pytest
 docker build -t 3r-ai-privacy-analyzer-frontend .
 ```
+
+CI runs `pytest` and `docker build` on every push and pull request. On a `v*` tag, after both pass, the `docker-release` job publishes the image to Docker Hub as `st112024801/ai_privacy_analyzer_frontend:<version>` and `:latest` (for example, tag `v6.1.1` → `6.1.1`). The backend's `compose.yaml` runs this image. The job needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
