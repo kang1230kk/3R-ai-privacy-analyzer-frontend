@@ -14,6 +14,7 @@ SESSION_SCHEMA_VERSION = 1
 _SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,120}$")
 
 
+# 回傳存放工作階段檔案的資料夾，不存在就建立。
 def sessions_dir(base_dir: Path | None = None) -> Path:
     """Return and ensure the directory used to persist local workspace sessions."""
     target = (
@@ -25,11 +26,13 @@ def sessions_dir(base_dir: Path | None = None) -> Path:
     return target
 
 
+# 把工作階段名稱轉成安全的檔名片段。
 def _slugify(name: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip()).strip("-_").lower()
     return slug[:40] or "session"
 
 
+# 由 ID 算出工作階段檔案路徑，並防止路徑跳出資料夾。
 def _resolve_session_path(session_id: str, base_dir: Path | None = None) -> Path:
     if not _SAFE_ID_RE.fullmatch(session_id):
         raise ValueError(f"無效的工作階段 ID：{session_id!r}")
@@ -40,6 +43,7 @@ def _resolve_session_path(session_id: str, base_dir: Path | None = None) -> Path
     return path
 
 
+# 把目前工作室的狀態（資料、流程、對話）打包成可存檔的 dict。
 def snapshot_from_session_state(
     state: MutableMapping[str, Any],
     name: str,
@@ -72,6 +76,7 @@ def snapshot_from_session_state(
     }
 
 
+# 把存檔的工作階段還原到畫面狀態。
 def apply_snapshot_to_session_state(
     state: MutableMapping[str, Any],
     snapshot: dict[str, Any],
@@ -101,6 +106,7 @@ def apply_snapshot_to_session_state(
         state["selected_model_label"] = str(snapshot["selected_model_label"])
 
 
+# 從存檔取出摘要：名稱、時間、步驟數、訊息數。
 def _summary_from_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(data.get("id") or ""),
@@ -113,6 +119,7 @@ def _summary_from_snapshot(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# 把目前工作階段存成本機 JSON 檔。
 def save_session(
     name: str,
     state: MutableMapping[str, Any],
@@ -131,6 +138,7 @@ def save_session(
     return _summary_from_snapshot(snapshot)
 
 
+# 列出所有存檔的工作階段，最新的在前面。
 def list_sessions(*, base_dir: Path | None = None) -> list[dict[str, Any]]:
     """List saved local sessions sorted newest-first."""
     root = sessions_dir(base_dir)
@@ -149,6 +157,7 @@ def list_sessions(*, base_dir: Path | None = None) -> list[dict[str, Any]]:
     return items
 
 
+# 依 ID 讀取一個存檔的工作階段。
 def load_session(
     session_id: str,
     *,
@@ -164,6 +173,7 @@ def load_session(
     return data
 
 
+# 依 ID 刪除一個存檔的工作階段。
 def delete_session(
     session_id: str,
     *,
@@ -177,11 +187,13 @@ def delete_session(
     return False
 
 
+# 把工作階段轉成 JSON bytes，用於下載。
 def serialize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
     """Encode a session snapshot dict as UTF-8 JSON bytes for download."""
     return json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8")
 
 
+# 解析上傳的工作階段 JSON 並檢查格式。
 def parse_snapshot_bytes(raw: bytes) -> dict[str, Any]:
     """Decode uploaded UTF-8 JSON bytes into a validated session snapshot."""
     try:

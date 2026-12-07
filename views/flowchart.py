@@ -485,6 +485,7 @@ _FLOWCHART_COMPONENT = st.components.v2.component(
 )
 
 
+# 畫出可以點開看程式碼的互動式流程圖。
 def render_interactive_flowchart(
     steps: list[dict[str, Any]],
     full_script: str,

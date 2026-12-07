@@ -954,11 +954,13 @@ _CHAT_COMPONENT = st.components.v2.component(
 )
 
 
+# 加入讓右側 AI 對話框固定位置的 CSS。
 def inject_studio_css() -> None:
     """Inject layout CSS so the right AI chat dock remains sticky and properly padded."""
     st.markdown(STUDIO_CSS, unsafe_allow_html=True)
 
 
+# 把工作室頁面分成左邊主畫面和右邊 AI 對話框。
 def studio_columns() -> tuple[Any, Any | None]:
     """Initialize state and split page into minimalist main canvas + right AI chat room."""
     inject_studio_css()
@@ -977,6 +979,7 @@ def studio_columns() -> tuple[Any, Any | None]:
     return st.container(), None
 
 
+# 對話框收起時，顯示重新打開的按鈕。
 def render_reopen_chat_button() -> None:
     """Render a minimal reopen button when the right AI chat dock is collapsed."""
     if not st.session_state.get("ai_panel_open", True):
@@ -985,6 +988,7 @@ def render_reopen_chat_button() -> None:
             st.rerun()
 
 
+# 處理一則訊息：建立去識別 context、問 AI、在後端執行，結果只顯示給人看。
 def handle_ai_prompt(user_prompt: str) -> None:
     """Run AI planner (end-to-end script +/or data command) with zero raw data exposure."""
     result = st.session_state["result"]
@@ -1124,6 +1128,7 @@ def handle_ai_prompt(user_prompt: str) -> None:
     )
 
 
+# 畫出 AI 對話框（含 @欄位 自動完成和模型選擇）。
 def render_blind_ai_panel(chat_col: Any, *, has_data: bool) -> None:
     """Mount the modern AI chat room with @mention autocomplete inside chat_col."""
     result = st.session_state.get("result") or {}

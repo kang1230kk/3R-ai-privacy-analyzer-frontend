@@ -17,11 +17,13 @@ DEFAULT_PIPELINE_REPO = "kang1230kk/3R-ai-privacy-analyzer-backend"
 TIMEOUT_SECONDS = 30
 
 
+# 從環境變數 BACKEND_URL 讀取後端網址。
 def backend_url() -> str:
     """Return the configured backend base address without a trailing slash."""
     return os.environ.get("BACKEND_URL", "http://127.0.0.1:8000").strip().rstrip("/")
 
 
+# 從環境變數 AI_BRIDGE_URL 讀取 bridge 網址。
 def ai_bridge_url() -> str:
     """Return the configured host AI CLI bridge address without a trailing slash."""
     return (
@@ -31,12 +33,14 @@ def ai_bridge_url() -> str:
     )
 
 
+# 產生呼叫 bridge 時要帶的 X-Bridge-Token 標頭。
 def bridge_headers() -> dict[str, str]:
     """Return the X-Bridge-Token header that every bridge request except /health needs."""
     token = os.environ.get("AI_BRIDGE_TOKEN", "").strip()
     return {"X-Bridge-Token": token} if token else {}
 
 
+# 呼叫後端 GET /schema，取得需要的欄位和清理步驟。
 def fetch_schema(base_url: str) -> tuple[bool, dict[str, Any] | str]:
     """GET parameter and step_catalog descriptors from backend /schema."""
     address = f"{base_url}{SCHEMA_ENDPOINT}"
@@ -69,6 +73,7 @@ def fetch_schema(base_url: str) -> tuple[bool, dict[str, Any] | str]:
     }
 
 
+# 把 CSV 送到後端 POST /predict，回傳結果或可以顯示給人看的錯誤訊息。
 def send(base_url: str, name: str, content: bytes) -> tuple[bool, object]:
     """POST one CSV to the backend's /predict and return (ok, body or message)."""
     address = f"{base_url}{ENDPOINT}"
@@ -106,6 +111,7 @@ def send(base_url: str, name: str, content: bytes) -> tuple[bool, object]:
     return True, body
 
 
+# 把 CSV 送到後端 POST /clean-csv，取得清理後的資料供下載。
 def download_cleaned_csv(
     base_url: str, name: str, content: bytes
 ) -> tuple[bool, bytes | str, str]:
@@ -144,6 +150,7 @@ def download_cleaned_csv(
     return True, response.content, fallback_name
 
 
+# 把 CSV、清理步驟和資料指令送到後端 POST /execute（工作室用）。
 def execute(
     base_url: str,
     name: str,
@@ -195,11 +202,13 @@ def execute(
     return True, body
 
 
+# 讀取定稿流程要開 PR 的 repo（環境變數 PIPELINE_REPO）。
 def pipeline_repo() -> str:
     """Return the repository that finalised pipelines are proposed to."""
     return os.environ.get("PIPELINE_REPO", DEFAULT_PIPELINE_REPO).strip()
 
 
+# 解析後端回應：成功回傳 JSON，失敗回傳含錯誤細節的訊息。
 def _response_body(
     response: requests.Response, source: str, failure: str
 ) -> tuple[bool, dict[str, Any] | str]:
@@ -214,6 +223,7 @@ def _response_body(
     return True, body
 
 
+# 把工作室的 CSV 和流程送到後端 POST /export，取得要開 PR 的檔案。
 def export_pipeline(
     base_url: str,
     name: str,
@@ -250,6 +260,7 @@ def export_pipeline(
     return ok, body
 
 
+# 把 /export 產生的檔案原封不動送到 bridge 開 PR。
 def open_pipeline_pr(
     bridge_url: str,
     *,

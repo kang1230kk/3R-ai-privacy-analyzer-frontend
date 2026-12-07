@@ -17,6 +17,7 @@ GROUP_SUMMARY_LABELS: dict[str, str] = {
 }
 
 
+# 把後端的科別摘要轉成有中文表頭的表格列，缺值保留空白。
 def group_summary_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Turn group_summary into table rows with readable headers; keep None."""
     summary = payload.get("group_summary") or {}
@@ -30,6 +31,7 @@ def group_summary_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+# 取出各科別的總和給長條圖用，跳過沒有總和的科別。
 def group_totals(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Return (group, total) pairs for the bar chart, skipping missing totals."""
     summary = payload.get("group_summary") or {}
@@ -41,6 +43,7 @@ def group_totals(payload: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+# 取出每個欄位的描述資訊（型別、缺值數）做成表格。
 def metadata_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract per-column safe metadata rows from the backend payload."""
     metadata = payload.get("metadata") or {}
@@ -48,6 +51,7 @@ def metadata_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return [dict(col) for col in columns]
 
 
+# 取出每個清理步驟的筆數變化做成表格。
 def flowchart_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract ordered pipeline step records (without nested dicts) for tables/charts."""
     rows: list[dict[str, Any]] = []
@@ -65,6 +69,7 @@ def flowchart_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+# 把一個步驟的數值統計轉成表格列。
 def step_summary_rows(step: dict[str, Any]) -> list[dict[str, Any]]:
     """Convert one step's step_summary dictionary into table-friendly rows."""
     summary = step.get("step_summary") or {}
@@ -76,6 +81,7 @@ def step_summary_rows(step: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+# 把清理前後的統計並排成一張比較表。
 def before_after_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Combine before_summary and after_summary into side-by-side table rows."""
     before = payload.get("before_summary") or {}
@@ -113,6 +119,7 @@ _STEP_TITLE_ZH: dict[str, str] = {
 }
 
 
+# 把後端的英文步驟名稱翻成中文。
 def localize_step_name(name: str) -> str:
     """Translate known backend English step titles to Traditional Chinese."""
     text = str(name)
@@ -122,6 +129,7 @@ def localize_step_name(name: str) -> str:
     return text
 
 
+# 畫出顯示每一步筆數的 SVG 流程圖。
 def build_flowchart_svg(steps: list[dict[str, Any]]) -> str:
     """Render a self-contained SVG flowchart showing row counts at every cleaning step."""
     if not steps:
